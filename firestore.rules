@@ -1,0 +1,245 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidJoinCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 16 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidMemberUids(uids) {
+      return uids is list &&
+        uids.size() >= 1 &&
+        uids.size() <= 50 &&
+        (uids[0] is string && uids[0].size() <= 128);
+    }
+
+    function isValidTeamMemberData(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.role is string && data.role in ['Owner', 'Salesman', 'Recovery', 'Driver', 'Helper'] &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('area' in data) || (data.area is string && data.area.size() <= 120)) &&
+        data.dailyTarget is number && data.dailyTarget >= 0 && data.dailyTarget <= 1000000000 &&
+        data.active is bool &&
+        data.deleted is bool &&
+        data.updatedAtMillis is number && data.updatedAtMillis >= 0 &&
+        (!('memberUids' in data) || isValidMemberUids(data.memberUids)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTeamEntryData(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.memberId is string && data.memberId.size() <= 128 &&
+        data.memberName is string && data.memberName.size() <= 120 &&
+        data.entryType is string && data.entryType in ['SALE', 'RECOVERY', 'VISIT', 'CLAIM', 'EXPENSE', 'NOTE'] &&
+        (!('partyName' in data) || (data.partyName is string && data.partyName.size() <= 120)) &&
+        data.amount is number && data.amount >= 0 && data.amount <= 1000000000 &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 600)) &&
+        data.dateMillis is number && data.dateMillis >= 0 &&
+        data.deleted is bool &&
+        data.updatedAtMillis is number && data.updatedAtMillis >= 0 &&
+        (!('memberUids' in data) || isValidMemberUids(data.memberUids)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTeamDoc(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.teamName is string && data.teamName.size() >= 1 && data.teamName.size() <= 100 &&
+        isValidJoinCode(data.joinCode) &&
+        (!('lastJoinCode' in data) || isValidJoinCode(data.lastJoinCode)) &&
+        isValidMemberUids(data.memberUids) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTeamInvite(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        isValidId(data.teamId) &&
+        data.teamName is string && data.teamName.size() >= 1 && data.teamName.size() <= 100 &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    // Per-user data & personal cloud sync
+    match /users/{userId} {
+      allow read, write: if isSignedIn() && request.auth.uid == userId;
+
+      match /parties/{partyId} {
+        allow read, write: if isSignedIn() && request.auth.uid == userId;
+      }
+
+      match /teaItems/{itemId} {
+        allow read, write: if isSignedIn() && request.auth.uid == userId;
+      }
+
+      match /transactions/{txId} {
+        allow read, write: if isSignedIn() && request.auth.uid == userId;
+      }
+
+      match /teamMembers/{memberId} {
+        allow list: if isSignedIn() && request.auth.uid == userId;
+        allow get, delete: if isSignedIn() && request.auth.uid == userId && isValidId(memberId);
+        allow create: if isSignedIn() &&
+          request.auth.uid == userId &&
+          isValidId(memberId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'name', 'role', 'dailyTarget', 'active', 'deleted', 'updatedAtMillis', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'name', 'role', 'phone', 'area', 'dailyTarget', 'active', 'deleted', 'updatedAtMillis', 'createdAt', 'updatedAt']) &&
+          isValidTeamMemberData(incoming());
+        allow update: if isSignedIn() &&
+          isValidTeamMemberData(incoming()) &&
+          request.auth.uid == userId &&
+          isValidId(memberId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'phone', 'area', 'dailyTarget', 'active', 'deleted', 'updatedAtMillis', 'updatedAt']);
+      }
+
+      match /teamEntries/{entryId} {
+        allow list: if isSignedIn() && request.auth.uid == userId;
+        allow get, delete: if isSignedIn() && request.auth.uid == userId && isValidId(entryId);
+        allow create: if isSignedIn() &&
+          request.auth.uid == userId &&
+          isValidId(entryId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'memberId', 'memberName', 'entryType', 'amount', 'dateMillis', 'deleted', 'updatedAtMillis', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'memberId', 'memberName', 'entryType', 'partyName', 'amount', 'notes', 'dateMillis', 'deleted', 'updatedAtMillis', 'createdAt', 'updatedAt']) &&
+          isValidTeamEntryData(incoming());
+        allow update: if isSignedIn() &&
+          isValidTeamEntryData(incoming()) &&
+          request.auth.uid == userId &&
+          isValidId(entryId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberId', 'memberName', 'entryType', 'partyName', 'amount', 'notes', 'dateMillis', 'deleted', 'updatedAtMillis', 'updatedAt']);
+      }
+    }
+
+    // Secret join code lookup (get ONLY, no list to prevent enumeration)
+    match /teamInvites/{joinCode} {
+      allow get: if isSignedIn() && isValidJoinCode(joinCode);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        isValidJoinCode(joinCode) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().keys().hasAll(['ownerId', 'teamId', 'teamName', 'createdAt']) &&
+        incoming().keys().hasOnly(['ownerId', 'teamId', 'teamName', 'createdAt']) &&
+        isValidTeamInvite(incoming());
+      allow delete: if isSignedIn() && isValidJoinCode(joinCode) && existing().ownerId == request.auth.uid;
+      allow update: if false;
+    }
+
+    // Shared collaborative team workspaces
+    match /teams/{teamId} {
+      allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids);
+      allow get: if isSignedIn() && isValidId(teamId) && (
+        request.auth.uid == existing().ownerId ||
+        request.auth.uid in existing().memberUids
+      );
+      allow create: if isSignedIn() &&
+        isValidId(teamId) &&
+        incoming().ownerId == request.auth.uid &&
+        (request.auth.uid in incoming().memberUids) &&
+        incoming().keys().hasAll(['ownerId', 'teamName', 'joinCode', 'memberUids', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerId', 'teamName', 'joinCode', 'lastJoinCode', 'memberUids', 'createdAt', 'updatedAt']) &&
+        isValidTeamDoc(incoming());
+      allow update: if isSignedIn() &&
+        isValidTeamDoc(incoming()) &&
+        isValidId(teamId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          // Action 1: Owner updates team metadata or memberUids
+          (
+            request.auth.uid == existing().ownerId &&
+            (request.auth.uid in incoming().memberUids) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['teamName', 'joinCode', 'memberUids', 'updatedAt'])
+          ) ||
+          // Action 2: Self-join using matching secret joinCode
+          (
+            incoming().joinCode == existing().joinCode &&
+            incoming().lastJoinCode == existing().joinCode &&
+            incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+            incoming().memberUids.hasAll(existing().memberUids) &&
+            (request.auth.uid in incoming().memberUids) &&
+            !(request.auth.uid in existing().memberUids) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'lastJoinCode', 'updatedAt'])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(teamId) && existing().ownerId == request.auth.uid;
+
+      match /members/{memberId} {
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(memberId) && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn() &&
+          isValidId(teamId) && isValidId(memberId) &&
+          incoming().userId == request.auth.uid &&
+          ('memberUids' in incoming()) &&
+          (request.auth.uid in incoming().memberUids) &&
+          incoming().keys().hasAll(['userId', 'name', 'role', 'dailyTarget', 'active', 'deleted', 'updatedAtMillis', 'memberUids', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'name', 'role', 'phone', 'area', 'dailyTarget', 'active', 'deleted', 'updatedAtMillis', 'memberUids', 'createdAt', 'updatedAt']) &&
+          isValidTeamMemberData(incoming()) &&
+          exists(/databases/$(database)/documents/teams/$(teamId)) &&
+          (request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)).data.memberUids);
+        allow update: if isSignedIn() &&
+          isValidTeamMemberData(incoming()) &&
+          isValidId(teamId) && isValidId(memberId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (request.auth.uid in existing().memberUids) &&
+          (request.auth.uid in incoming().memberUids) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'phone', 'area', 'dailyTarget', 'active', 'deleted', 'updatedAtMillis', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(memberId) && existing().userId == request.auth.uid;
+      }
+
+      match /entries/{entryId} {
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(entryId) && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn() &&
+          isValidId(teamId) && isValidId(entryId) &&
+          incoming().userId == request.auth.uid &&
+          ('memberUids' in incoming()) &&
+          (request.auth.uid in incoming().memberUids) &&
+          incoming().keys().hasAll(['userId', 'memberId', 'memberName', 'entryType', 'amount', 'dateMillis', 'deleted', 'updatedAtMillis', 'memberUids', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'memberId', 'memberName', 'entryType', 'partyName', 'amount', 'notes', 'dateMillis', 'deleted', 'updatedAtMillis', 'memberUids', 'createdAt', 'updatedAt']) &&
+          isValidTeamEntryData(incoming()) &&
+          exists(/databases/$(database)/documents/teams/$(teamId)) &&
+          (request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)).data.memberUids);
+        allow update: if isSignedIn() &&
+          isValidTeamEntryData(incoming()) &&
+          isValidId(teamId) && isValidId(entryId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (request.auth.uid in existing().memberUids) &&
+          (request.auth.uid in incoming().memberUids) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberId', 'memberName', 'entryType', 'partyName', 'amount', 'notes', 'dateMillis', 'deleted', 'updatedAtMillis', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(entryId) && existing().userId == request.auth.uid;
+      }
+    }
+  }
+}

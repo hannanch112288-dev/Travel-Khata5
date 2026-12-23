@@ -1,0 +1,6 @@
+{
+  "name": "Travel Khata",
+  "description": "Tea Distribution Accounting, Invoice Billing, Separate CTN/PKT/KGS, Mobile Contacts, Daily Auto Backup & Team Cloud Sync",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

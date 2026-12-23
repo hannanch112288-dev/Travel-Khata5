@@ -1,0 +1,140 @@
+{
+  "entities": {
+    "Party": {
+      "title": "Party",
+      "description": "User-scoped party record",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" }
+      },
+      "required": ["name"]
+    },
+    "TeaItem": {
+      "title": "TeaItem",
+      "description": "User-scoped tea item record",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" }
+      },
+      "required": ["name"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "User-scoped transaction record",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "type": { "type": "string" }
+      },
+      "required": ["type"]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Team member synced offline and online via Firestore",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "role": { "type": "string", "enum": ["Owner", "Salesman", "Recovery", "Driver", "Helper"] },
+        "phone": { "type": "string" },
+        "area": { "type": "string" },
+        "dailyTarget": { "type": "number" },
+        "active": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "updatedAtMillis": { "type": "number" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "name", "role", "dailyTarget", "active", "deleted", "updatedAtMillis", "createdAt", "updatedAt"]
+    },
+    "TeamEntry": {
+      "title": "TeamEntry",
+      "description": "Daily team activity entry (sale, recovery, visit, claim, expense, note)",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "memberId": { "type": "string" },
+        "memberName": { "type": "string" },
+        "entryType": { "type": "string", "enum": ["SALE", "RECOVERY", "VISIT", "CLAIM", "EXPENSE", "NOTE"] },
+        "partyName": { "type": "string" },
+        "amount": { "type": "number" },
+        "notes": { "type": "string" },
+        "dateMillis": { "type": "number" },
+        "deleted": { "type": "boolean" },
+        "updatedAtMillis": { "type": "number" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "memberId", "memberName", "entryType", "amount", "dateMillis", "deleted", "updatedAtMillis", "createdAt", "updatedAt"]
+    },
+    "Team": {
+      "title": "Team",
+      "description": "Shared team workspace joined via secret joinCode",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "teamName": { "type": "string" },
+        "joinCode": { "type": "string" },
+        "lastJoinCode": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "teamName", "joinCode", "memberUids", "createdAt", "updatedAt"]
+    },
+    "TeamInvite": {
+      "title": "TeamInvite",
+      "description": "Lookup document mapping secret joinCode to teamId",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "teamId": { "type": "string" },
+        "teamName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "teamId", "teamName", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/parties/{partyId}": {
+      "schema": { "$ref": "#/entities/Party" },
+      "description": "Per-user parties"
+    },
+    "/users/{userId}/teaItems/{itemId}": {
+      "schema": { "$ref": "#/entities/TeaItem" },
+      "description": "Per-user tea items"
+    },
+    "/users/{userId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Per-user transactions"
+    },
+    "/users/{userId}/teamMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Per-user synced team members"
+    },
+    "/users/{userId}/teamEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/TeamEntry" },
+      "description": "Per-user synced team activity entries"
+    },
+    "/teams/{teamId}": {
+      "schema": { "$ref": "#/entities/Team" },
+      "description": "Shared team workspace document"
+    },
+    "/teams/{teamId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Shared team member docs with denormalized memberUids"
+    },
+    "/teams/{teamId}/entries/{entryId}": {
+      "schema": { "$ref": "#/entities/TeamEntry" },
+      "description": "Shared team entry docs with denormalized memberUids"
+    },
+    "/teamInvites/{joinCode}": {
+      "schema": { "$ref": "#/entities/TeamInvite" },
+      "description": "Secret join code lookup document (get only, no list)"
+    }
+  }
+}
