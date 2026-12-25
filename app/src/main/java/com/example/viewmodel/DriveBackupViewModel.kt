@@ -337,6 +337,16 @@ class DriveBackupViewModel @JvmOverloads constructor(
         _uiState.update { it.copy(showNewPhoneRestoreBanner = false) }
     }
 
+    fun notifyManualRestoreComplete(summaryText: String) {
+        _uiState.update {
+            it.copy(
+                restoreVersion = it.restoreVersion + 1,
+                showNewPhoneRestoreBanner = false,
+                statusMessage = "JSON backup imported! ($summaryText)"
+            )
+        }
+    }
+
     fun clearMessages() {
         _uiState.update { it.copy(statusMessage = null, errorMessage = null) }
     }

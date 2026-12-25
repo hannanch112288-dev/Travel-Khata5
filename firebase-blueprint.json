@@ -2,33 +2,88 @@
   "entities": {
     "Party": {
       "title": "Party",
-      "description": "User-scoped party record",
+      "description": "Synced customer / shop account record for personal and shared team workspaces",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
-        "name": { "type": "string" }
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "address": { "type": "string" },
+        "town": { "type": "string" },
+        "partyType": { "type": "string", "enum": ["Distributor", "Wholesaler", "Retailer", "Customer", "Shop", "Supplier"] },
+        "openingBalance": { "type": "number" },
+        "currentBalance": { "type": "number" },
+        "deleted": { "type": "boolean" },
+        "updatedAtMillis": { "type": "number" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set via FieldValue.serverTimestamp()" }
       },
-      "required": ["name"]
+      "required": ["userId", "name", "partyType", "openingBalance", "currentBalance", "deleted", "updatedAtMillis", "createdAt", "updatedAt"]
     },
     "TeaItem": {
       "title": "TeaItem",
-      "description": "User-scoped tea item record",
+      "description": "Real-time synced tea stock inventory item across warehouses",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
-        "name": { "type": "string" }
+        "serialNo": { "type": "number" },
+        "name": { "type": "string" },
+        "category": { "type": "string", "enum": ["CTN", "PKT", "BDL", "KGS"] },
+        "warehouseName": { "type": "string" },
+        "ctnWeightKg": { "type": "number" },
+        "pktWeightKg": { "type": "number" },
+        "bdlWeightKg": { "type": "number" },
+        "pktsPerCtn": { "type": "number" },
+        "bdlsPerCtn": { "type": "number" },
+        "stockCtns": { "type": "number" },
+        "stockPkts": { "type": "number" },
+        "stockBdls": { "type": "number" },
+        "ctnStockKgs": { "type": "number" },
+        "pktStockKgs": { "type": "number" },
+        "bdlStockKgs": { "type": "number" },
+        "stockKgs": { "type": "number" },
+        "minStockAlert": { "type": "number" },
+        "purchasePktRate": { "type": "number" },
+        "purchaseCtnRate": { "type": "number" },
+        "salePktRate": { "type": "number" },
+        "saleCtnRate": { "type": "number" },
+        "pricePerKg": { "type": "number" },
+        "deleted": { "type": "boolean" },
+        "updatedAtMillis": { "type": "number" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set via FieldValue.serverTimestamp()" }
       },
-      "required": ["name"]
+      "required": ["userId", "name", "category", "warehouseName", "stockCtns", "stockPkts", "stockBdls", "stockKgs", "deleted", "updatedAtMillis", "createdAt", "updatedAt"]
     },
     "Transaction": {
       "title": "Transaction",
-      "description": "User-scoped transaction record",
+      "description": "Synced invoice or ledger entry with native line items for personal and shared team workspaces",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
-        "type": { "type": "string" }
+        "partyId": { "type": "string" },
+        "partyName": { "type": "string" },
+        "type": { "type": "string", "enum": ["SALE", "PURCHASE", "SALE_RETURN", "PAYMENT_IN", "PAYMENT_OUT", "RECOVERY", "EXPENSE", "CLAIM", "GIFT_SCHEME", "SPECIAL_SCHEME"] },
+        "invoiceNo": { "type": "string" },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "previousBalance": { "type": "number" },
+        "currentBalance": { "type": "number" },
+        "notes": { "type": "string" },
+        "dateMillis": { "type": "number" },
+        "deleted": { "type": "boolean" },
+        "updatedAtMillis": { "type": "number" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set via FieldValue.serverTimestamp()" }
       },
-      "required": ["type"]
+      "required": ["userId", "type", "totalAmount", "paidAmount", "dateMillis", "deleted", "updatedAtMillis", "createdAt", "updatedAt"]
     },
     "TeamMember": {
       "title": "TeamMember",
@@ -102,7 +157,7 @@
   "firestore": {
     "/users/{userId}/parties/{partyId}": {
       "schema": { "$ref": "#/entities/Party" },
-      "description": "Per-user parties"
+      "description": "Per-user synced customer accounts"
     },
     "/users/{userId}/teaItems/{itemId}": {
       "schema": { "$ref": "#/entities/TeaItem" },
@@ -110,7 +165,7 @@
     },
     "/users/{userId}/transactions/{txId}": {
       "schema": { "$ref": "#/entities/Transaction" },
-      "description": "Per-user transactions"
+      "description": "Per-user synced invoices and ledger entries"
     },
     "/users/{userId}/teamMembers/{memberId}": {
       "schema": { "$ref": "#/entities/TeamMember" },
@@ -131,6 +186,18 @@
     "/teams/{teamId}/entries/{entryId}": {
       "schema": { "$ref": "#/entities/TeamEntry" },
       "description": "Shared team entry docs with denormalized memberUids"
+    },
+    "/teams/{teamId}/parties/{partyId}": {
+      "schema": { "$ref": "#/entities/Party" },
+      "description": "Shared team customer accounts with denormalized memberUids"
+    },
+    "/teams/{teamId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Shared team invoices and ledger entries with denormalized memberUids"
+    },
+    "/teams/{teamId}/teaItems/{itemId}": {
+      "schema": { "$ref": "#/entities/TeaItem" },
+      "description": "Shared team warehouse tea stock inventory items with denormalized memberUids"
     },
     "/teamInvites/{joinCode}": {
       "schema": { "$ref": "#/entities/TeamInvite" },

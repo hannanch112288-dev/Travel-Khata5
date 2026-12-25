@@ -29,6 +29,8 @@ import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.signOutGoogle
+import com.example.data.LedgerSyncState
+import com.example.data.LedgerSyncStatus
 import com.example.data.TeamEntry
 import com.example.data.TeamMember
 import com.example.data.TeamWorkspace
@@ -58,11 +60,13 @@ fun TeamScreen(
     entries: List<TeamEntry>,
     pendingCount: Int,
     syncState: SyncBannerState,
+    ledgerSyncState: LedgerSyncState = LedgerSyncState(),
     activeTeamName: String,
     activeJoinCode: String,
     myTeams: List<TeamWorkspace>,
     onAttachCloudSync: (String?) -> Unit,
     onSyncNow: () -> Unit,
+    onSyncAllLedger: () -> Unit = {},
     onSaveMember: (TeamMember, (Boolean) -> Unit) -> Unit,
     onDeleteMember: (String) -> Unit,
     onSaveEntry: (TeamEntry, (Boolean) -> Unit) -> Unit,
@@ -296,6 +300,13 @@ fun TeamScreen(
                 TeamKpiCard("Recovery", formatRs(todayRecovery), Color(0xFFD97706), Modifier.weight(1f))
             }
 
+            // Real-Time Firestore Ledger Sync Card (Customers, Invoices & Ledger)
+            RealTimeLedgerSyncCard(
+                ledgerSyncState = ledgerSyncState,
+                isSignedIn = currentUser != null,
+                onSyncAllLedger = onSyncAllLedger
+            )
+
             // 4 Quick Action Buttons
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TeamActionBtn("Add\nMember", Icons.Default.PersonAdd, TeaGreenPrimary, Modifier.weight(1f), "team_add_member_button") {
@@ -445,6 +456,126 @@ fun TeamScreen(
             },
             dismissButton = { TextButton(onClick = { pendingDeleteEntry = null }) { Text("Cancel") } }
         )
+    }
+}
+
+@Composable
+private fun RealTimeLedgerSyncCard(
+    ledgerSyncState: LedgerSyncState,
+    isSignedIn: Boolean,
+    onSyncAllLedger: () -> Unit
+) {
+    val statusColor = when {
+        !isSignedIn -> MaterialTheme.colorScheme.onSurfaceVariant
+        ledgerSyncState.status == LedgerSyncStatus.LIVE -> TeaGreen
+        ledgerSyncState.status == LedgerSyncStatus.SYNCING -> Color(0xFFD97706)
+        ledgerSyncState.status == LedgerSyncStatus.ERROR -> TeaRed
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val statusLabel = when {
+        !isSignedIn -> "Offline"
+        ledgerSyncState.status == LedgerSyncStatus.LIVE -> "Live Sync"
+        ledgerSyncState.status == LedgerSyncStatus.SYNCING -> "Syncing"
+        ledgerSyncState.status == LedgerSyncStatus.ERROR -> "Retry"
+        else -> "Local"
+    }
+    val statusIcon = when {
+        !isSignedIn -> Icons.Default.CloudOff
+        ledgerSyncState.status == LedgerSyncStatus.LIVE -> Icons.Default.CloudDone
+        ledgerSyncState.status == LedgerSyncStatus.SYNCING -> Icons.Default.Sync
+        else -> Icons.Default.CloudQueue
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("team_realtime_ledger_sync_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                color = statusColor.copy(alpha = 0.14f),
+                shape = CircleShape,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = statusIcon,
+                        contentDescription = statusLabel,
+                        tint = statusColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Ledger Cloud Sync",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Surface(
+                        color = statusColor.copy(alpha = 0.15f),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = statusLabel,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = statusColor,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = if (isSignedIn) {
+                        "${ledgerSyncState.syncedPartiesCount} customers • ${ledgerSyncState.syncedTransactionsCount} bills • ${ledgerSyncState.scopeLabel}"
+                    } else {
+                        "Sign in to sync customers, bills & ledger live"
+                    },
+                    fontSize = 10.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (isSignedIn) {
+                FilledTonalButton(
+                    onClick = onSyncAllLedger,
+                    enabled = ledgerSyncState.status != LedgerSyncStatus.SYNCING,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("team_sync_all_ledger_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Sync,
+                        contentDescription = "Sync Customers and Bills",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Sync All", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 }
 

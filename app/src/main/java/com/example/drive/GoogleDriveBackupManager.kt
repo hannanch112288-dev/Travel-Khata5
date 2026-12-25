@@ -536,6 +536,7 @@ object GoogleDriveBackupManager {
                 put("mobile1", profile.mobile1)
                 put("mobile2", profile.mobile2)
             })
+            put("distributorCompany", DistributorCompanyManager(context).exportToJson())
             put("mainKhata", JSONObject().apply {
                 put("parties", JSONArray().apply {
                     parties.forEach { p ->
@@ -734,16 +735,22 @@ object GoogleDriveBackupManager {
         }
 
         root.optJSONObject("distributionProfile")?.let { prof ->
-            DistributionProfileManager(context).saveProfile(
+            val manager = DistributionProfileManager(context)
+            val existingLogo = manager.getProfile().logoPath
+            manager.saveProfile(
                 DistributionProfile(
                     name = prof.optString("name", "Travel Chai Distribution"),
                     address = prof.optString("address", ""),
                     city = prof.optString("city", ""),
                     mobile1 = prof.optString("mobile1", ""),
                     mobile2 = prof.optString("mobile2", ""),
-                    logoPath = ""
+                    logoPath = existingLogo
                 )
             )
+        }
+
+        root.optJSONObject("distributorCompany")?.let { companyObj ->
+            DistributorCompanyManager(context).importFromJson(companyObj)
         }
 
         DriveBackupSummary(

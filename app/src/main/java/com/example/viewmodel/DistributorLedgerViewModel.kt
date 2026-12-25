@@ -59,6 +59,10 @@ class DistributorLedgerViewModel(application: Application) : AndroidViewModel(ap
         viewModelScope.launch {
             val res = repository.addTransaction(tx)
             if (res.isSuccess) {
+                when (tx.type) {
+                    "PAYMENT_IN", "RECOVERY" -> com.example.util.SoundEffectsManager.playPaymentRecovery(getApplication())
+                    "SALE", "PURCHASE" -> com.example.util.SoundEffectsManager.playBillGenerated(getApplication())
+                }
                 val label = when (tx.type) {
                     "CLAIM" -> "Distributor claim saved"
                     "GIFT_SCHEME" -> "Distributor gift scheme saved"

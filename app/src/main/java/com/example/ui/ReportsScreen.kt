@@ -1,14 +1,19 @@
 package com.example.ui
 
+import android.app.DatePickerDialog
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -25,12 +30,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.DistributionProfileManager
-import com.example.data.Party
-import com.example.data.TeaItem
-import com.example.data.TransactionRecord
+import com.example.data.*
 import com.example.ui.theme.TeaGold
 import com.example.ui.theme.TeaGreen
+import com.example.ui.theme.TeaGreenDark
 import com.example.ui.theme.TeaGreenPrimary
 import com.example.ui.theme.TeaRed
 import com.example.ui.theme.TeaWhatsApp
@@ -45,46 +48,180 @@ fun ReportsScreen(
     parties: List<Party>,
     items: List<TeaItem>,
     transactions: List<TransactionRecord>,
-    initialTab: Int = 0, // 0 = Ledger, 1 = Stock, 2 = Purchase, 3 = Summary (Daily/Weekly/Monthly)
+    initialTab: Int = 0, // 0 = Ledger, 1 = Stock, 2 = Delivery, 3 = Profit & Loss, 4 = Purchase, 5 = Summary
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
 
     val context = LocalContext.current
     val profile = remember(context) { DistributionProfileManager(context).getProfile() }
-    var selectedTab by remember { mutableIntStateOf(initialTab) }
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
+    val isStandaloneProfitLoss = initialTab == 3
 
     // Ledger state
+    var ledgerSearchQuery by remember { mutableStateOf("") }
+    val filteredLedgerParties = remember(parties, ledgerSearchQuery) {
+        val q = ledgerSearchQuery.trim()
+        if (q.isBlank()) parties
+        else {
+            val qDigits = q.filter { it.isDigit() }
+            parties.filter { p ->
+                p.name.contains(q, ignoreCase = true) ||
+                    p.phone.contains(q, ignoreCase = true) ||
+                    (qDigits.isNotEmpty() && p.phone.filter { it.isDigit() }.contains(qDigits))
+            }
+        }
+    }
     var selectedPartyForLedger by remember { mutableStateOf<Party?>(null) } // null = All Parties
     var ledgerPartyExpanded by remember { mutableStateOf(false) }
+    var ledgerDatePreset by remember { mutableStateOf("ALL") } // ALL, TODAY, WEEK, MONTH, CUSTOM
+    var ledgerStartMillis by remember { mutableStateOf<Long?>(null) }
+    var ledgerEndMillis by remember { mutableStateOf<Long?>(null) }
+    val ledgerDateFmt = remember { SimpleDateFormat("dd MMM yyyy", Locale.US) }
 
-    // Period filters
+    fun openLedgerDatePicker(isStart: Boolean) {
+        val seed = (if (isStart) ledgerStartMillis else ledgerEndMillis) ?: System.currentTimeMillis()
+        val c = Calendar.getInstance().apply { timeInMillis = seed }
+        DatePickerDialog(
+            context,
+            { _, y, m, d ->
+                val picked = Calendar.getInstance().apply {
+                    set(Calendar.YEAR, y)
+                    set(Calendar.MONTH, m)
+                    set(Calendar.DAY_OF_MONTH, d)
+                }
+                ledgerDatePreset = "CUSTOM"
+                if (isStart) {
+                    picked.set(Calendar.HOUR_OF_DAY, 0)
+                    picked.set(Calendar.MINUTE, 0)
+                    picked.set(Calendar.SECOND, 0)
+                    picked.set(Calendar.MILLISECOND, 0)
+                    ledgerStartMillis = picked.timeInMillis
+                    if (ledgerEndMillis != null && picked.timeInMillis > ledgerEndMillis!!) {
+                        val endCal = Calendar.getInstance().apply {
+                            timeInMillis = picked.timeInMillis
+                            set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 59); set(Calendar.SECOND, 59); set(Calendar.MILLISECOND, 999)
+                        }
+                        ledgerEndMillis = endCal.timeInMillis
+                    }
+                } else {
+                    picked.set(Calendar.HOUR_OF_DAY, 23)
+                    picked.set(Calendar.MINUTE, 59)
+                    picked.set(Calendar.SECOND, 59)
+                    picked.set(Calendar.MILLISECOND, 999)
+                    ledgerEndMillis = picked.timeInMillis
+                    if (ledgerStartMillis != null && picked.timeInMillis < ledgerStartMillis!!) {
+                        val startCal = Calendar.getInstance().apply {
+                            timeInMillis = picked.timeInMillis
+                            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                        }
+                        ledgerStartMillis = startCal.timeInMillis
+                    }
+                }
+            },
+            c.get(Calendar.YEAR),
+            c.get(Calendar.MONTH),
+            c.get(Calendar.DAY_OF_MONTH)
+        ).show()
+    }
+
+    fun matchesLedgerPeriod(dateMillis: Long): Boolean {
+        if (ledgerDatePreset == "ALL") return true
+        val now = Calendar.getInstance()
+        return when (ledgerDatePreset) {
+            "TODAY" -> {
+                val start = Calendar.getInstance().apply {
+                    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+                dateMillis in start..now.timeInMillis.coerceAtLeast(start + 86_399_999L)
+            }
+            "WEEK" -> {
+                val start = Calendar.getInstance().apply {
+                    firstDayOfWeek = Calendar.MONDAY
+                    set(Calendar.DAY_OF_WEEK, firstDayOfWeek)
+                    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+                dateMillis >= start
+            }
+            "MONTH" -> {
+                val start = Calendar.getInstance().apply {
+                    set(Calendar.DAY_OF_MONTH, 1)
+                    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+                dateMillis >= start
+            }
+            "CUSTOM" -> {
+                val afterStart = ledgerStartMillis == null || dateMillis >= ledgerStartMillis!!
+                val beforeEnd = ledgerEndMillis == null || dateMillis <= ledgerEndMillis!!
+                afterStart && beforeEnd
+            }
+            else -> true
+        }
+    }
+
+    // Delivery state
+    var deliveryDateMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val deliveryCal = remember(deliveryDateMillis) {
+        Calendar.getInstance().apply { timeInMillis = deliveryDateMillis }
+    }
+
+    // Profit & Loss state
+    var pnlPeriod by remember { mutableStateOf("ALL") } // ALL, TODAY, WEEK, MONTH
+
+    // Purchase & Summary filters
     var purchasePeriod by remember { mutableStateOf("ALL") } // ALL, DAILY, WEEKLY, MONTHLY
     var summaryPeriod by remember { mutableStateOf("DAILY") } // DAILY, WEEKLY, MONTHLY
+    var showSummaryChart by remember { mutableStateOf(true) }
 
-    val tabTitles = listOf("Ledger", "Stock", "Purchase", "Summary")
+    val tabTitles = listOf("Ledger", "Stock", "Delivery", "Profit & Loss", "Purchase", "Summary")
+
+    fun openDeliveryDatePicker() {
+        val yr = deliveryCal.get(Calendar.YEAR)
+        val mo = deliveryCal.get(Calendar.MONTH)
+        val da = deliveryCal.get(Calendar.DAY_OF_MONTH)
+        DatePickerDialog(context, { _, y, m, d ->
+            val c = Calendar.getInstance().apply {
+                set(Calendar.YEAR, y)
+                set(Calendar.MONTH, m)
+                set(Calendar.DAY_OF_MONTH, d)
+            }
+            deliveryDateMillis = c.timeInMillis
+        }, yr, mo, da).show()
+    }
 
     fun buildCurrentPdf(): Pair<File, String> {
         return when (selectedTab) {
             0 -> {
-                val txForParty = if (selectedPartyForLedger != null) {
+                val periodLabelText = when (ledgerDatePreset) {
+                    "TODAY" -> "Today"
+                    "WEEK" -> "This Week"
+                    "MONTH" -> "This Month"
+                    "CUSTOM" -> {
+                        val f = ledgerStartMillis?.let { ledgerDateFmt.format(Date(it)) } ?: "Start"
+                        val t = ledgerEndMillis?.let { ledgerDateFmt.format(Date(it)) } ?: "Today"
+                        "$f - $t"
+                    }
+                    else -> "All Time"
+                }
+                val txForParty = (if (selectedPartyForLedger != null) {
                     val p = selectedPartyForLedger!!
                     transactions.filter {
                         (it.partyId.isNotBlank() && it.partyId == p.id) ||
                             it.partyName.equals(p.name, ignoreCase = true)
                     }
-                } else transactions
+                } else transactions).filter { matchesLedgerPeriod(it.date) }
                 val file = ReportPdfGenerator.generatePartyLedgerPdf(
                     context = context,
                     profile = profile,
                     party = selectedPartyForLedger,
                     allParties = parties,
-                    transactions = txForParty
+                    transactions = txForParty,
+                    periodLabel = periodLabelText
                 )
                 val name = if (selectedPartyForLedger != null) {
-                    "Party_Ledger_${selectedPartyForLedger!!.name.replace(" ", "_")}.pdf"
+                    "Shops_Ledger_${selectedPartyForLedger!!.name.replace(" ", "_")}.pdf"
                 } else {
-                    "All_Parties_Ledger.pdf"
+                    "All_Shops_Ledger.pdf"
                 }
                 file to name
             }
@@ -93,6 +230,18 @@ fun ReportsScreen(
                 file to "Stock_Report_${formatInvoiceDate(System.currentTimeMillis())}.pdf"
             }
             2 -> {
+                val distData = BusinessReportsHelper.calculateDailyDistribution(transactions, deliveryDateMillis)
+                val file = ReportPdfGenerator.generateDailyDistributionPdf(context, profile, distData)
+                val safeDate = distData.dateLabel.replace(" ", "_")
+                file to "Daily_Distribution_${safeDate}.pdf"
+            }
+            3 -> {
+                val pnl = BusinessReportsHelper.calculateProfitAndLoss(transactions, items, pnlPeriod)
+                val file = ReportPdfGenerator.generateProfitAndLossPdf(context, profile, pnl)
+                val safePeriod = pnl.periodLabel.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                file to "Profit_Loss_${safePeriod}.pdf"
+            }
+            4 -> {
                 val filteredPurchases = filterPurchasesByPeriod(transactions, purchasePeriod)
                 val file = ReportPdfGenerator.generatePurchaseReportPdf(context, profile, filteredPurchases, purchasePeriod)
                 file to "Purchase_Report_${purchasePeriod}_${formatInvoiceDate(System.currentTimeMillis())}.pdf"
@@ -110,9 +259,12 @@ fun ReportsScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("Reports & PDF", fontWeight = FontWeight.Bold)
                         Text(
-                            text = "View, Download PDF, Print & Share",
+                            text = if (isStandaloneProfitLoss) "Profit & Loss Report" else "Reports & PDF",
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (isStandaloneProfitLoss) "Net Nafa / Nuqsan • PDF & WhatsApp" else "View, Download PDF, Print & Share",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                         )
@@ -156,24 +308,24 @@ fun ReportsScreen(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 4 Main Report Tabs
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                tabTitles.forEachIndexed { idx, title ->
-                    FilterChip(
-                        selected = selectedTab == idx,
-                        onClick = { selectedTab = idx },
-                        label = {
-                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            // 6 Main Report Tabs (Hidden in standalone Profit & Loss Report)
+            if (!isStandaloneProfitLoss) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    tabTitles.forEachIndexed { idx, title ->
+                        FilterChip(
+                            selected = selectedTab == idx,
+                            onClick = { selectedTab = idx },
+                            label = {
                                 Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("report_tab_${title.lowercase()}")
-                    )
+                            },
+                            modifier = Modifier.testTag("report_tab_${title.lowercase().replace(" ", "_").replace("&", "and")}")
+                        )
+                    }
                 }
             }
 
@@ -225,29 +377,60 @@ fun ReportsScreen(
                     }
                     Button(
                         onClick = {
-                            if (selectedTab == 0) {
-                                val txForParty = if (selectedPartyForLedger != null) {
-                                    val p = selectedPartyForLedger!!
-                                    transactions.filter {
-                                        (it.partyId.isNotBlank() && it.partyId == p.id) ||
-                                            it.partyName.equals(p.name, ignoreCase = true)
+                            when (selectedTab) {
+                                0 -> {
+                                    val periodLabelText = when (ledgerDatePreset) {
+                                        "TODAY" -> "Today"
+                                        "WEEK" -> "This Week"
+                                        "MONTH" -> "This Month"
+                                        "CUSTOM" -> {
+                                            val f = ledgerStartMillis?.let { ledgerDateFmt.format(Date(it)) } ?: "Start"
+                                            val t = ledgerEndMillis?.let { ledgerDateFmt.format(Date(it)) } ?: "Today"
+                                            "$f - $t"
+                                        }
+                                        else -> "All Time"
                                     }
-                                } else transactions
-                                WhatsAppShareHelper.sharePartyLedgerToWhatsApp(
-                                    context = context,
-                                    profile = profile,
-                                    party = selectedPartyForLedger,
-                                    allParties = parties,
-                                    transactions = txForParty
-                                )
-                            } else {
-                                val (file, name) = buildCurrentPdf()
-                                WhatsAppShareHelper.sharePdfToWhatsApp(
-                                    context = context,
-                                    pdfFile = file,
-                                    caption = "*${profile.name.ifBlank { "Travel Khata" }}* - ${tabTitles[selectedTab]} Report",
-                                    subject = name
-                                )
+                                    val txForParty = (if (selectedPartyForLedger != null) {
+                                        val p = selectedPartyForLedger!!
+                                        transactions.filter {
+                                            (it.partyId.isNotBlank() && it.partyId == p.id) ||
+                                                it.partyName.equals(p.name, ignoreCase = true)
+                                        }
+                                    } else transactions).filter { matchesLedgerPeriod(it.date) }
+                                    WhatsAppShareHelper.sharePartyLedgerToWhatsApp(
+                                        context = context,
+                                        profile = profile,
+                                        party = selectedPartyForLedger,
+                                        allParties = parties,
+                                        transactions = txForParty,
+                                        periodLabel = periodLabelText
+                                    )
+                                }
+                                2 -> {
+                                    val distData = BusinessReportsHelper.calculateDailyDistribution(transactions, deliveryDateMillis)
+                                    WhatsAppShareHelper.shareDailyDistributionToWhatsApp(
+                                        context = context,
+                                        profile = profile,
+                                        distData = distData
+                                    )
+                                }
+                                3 -> {
+                                    val pnl = BusinessReportsHelper.calculateProfitAndLoss(transactions, items, pnlPeriod)
+                                    WhatsAppShareHelper.shareProfitAndLossToWhatsApp(
+                                        context = context,
+                                        profile = profile,
+                                        pnl = pnl
+                                    )
+                                }
+                                else -> {
+                                    val (file, name) = buildCurrentPdf()
+                                    WhatsAppShareHelper.sharePdfToWhatsApp(
+                                        context = context,
+                                        pdfFile = file,
+                                        caption = "*${profile.name.ifBlank { "Travel Khata" }}* - ${tabTitles[selectedTab]} Report",
+                                        subject = name
+                                    )
+                                }
                             }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = TeaWhatsApp),
@@ -279,8 +462,30 @@ fun ReportsScreen(
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (selectedTab) {
                     0 -> {
-                        // Party Ledger View
+                        // Party / Shops Ledger View
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = ledgerSearchQuery,
+                                onValueChange = { ledgerSearchQuery = it },
+                                placeholder = { Text("Search shop by name or mobile...") },
+                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search Shop") },
+                                trailingIcon = {
+                                    if (ledgerSearchQuery.isNotBlank()) {
+                                        IconButton(onClick = { ledgerSearchQuery = "" }) {
+                                            Icon(Icons.Default.Clear, contentDescription = "Clear")
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("reports_ledger_search_field")
+                            )
+
                             ExposedDropdownMenuBox(
                                 expanded = ledgerPartyExpanded,
                                 onExpandedChange = { ledgerPartyExpanded = it },
@@ -288,10 +493,10 @@ fun ReportsScreen(
                             ) {
                                 OutlinedTextField(
                                     value = selectedPartyForLedger?.let { "${it.name} (${formatRs(it.currentBalance)})" }
-                                        ?: "All Parties Ledger Summary (${parties.size})",
+                                        ?: "All Shops Ledger Summary (${filteredLedgerParties.size})",
                                     onValueChange = {},
                                     readOnly = true,
-                                    label = { Text("Select Party") },
+                                    label = { Text("Select Shop") },
                                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = ledgerPartyExpanded) },
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
@@ -306,15 +511,18 @@ fun ReportsScreen(
                                     onDismissRequest = { ledgerPartyExpanded = false }
                                 ) {
                                     DropdownMenuItem(
-                                        text = { Text("All Parties Summary (${parties.size})") },
+                                        text = { Text("All Shops Summary (${filteredLedgerParties.size})") },
                                         onClick = {
                                             selectedPartyForLedger = null
                                             ledgerPartyExpanded = false
                                         }
                                     )
-                                    parties.forEach { party ->
+                                    filteredLedgerParties.forEach { party ->
                                         DropdownMenuItem(
-                                            text = { Text("${party.name} — ${formatRs(party.currentBalance)}") },
+                                            text = {
+                                                val phoneTxt = if (party.phone.isNotBlank()) " (${party.phone})" else ""
+                                                Text("${party.name}$phoneTxt — ${formatRs(party.currentBalance)}")
+                                            },
                                             onClick = {
                                                 selectedPartyForLedger = party
                                                 ledgerPartyExpanded = false
@@ -324,22 +532,93 @@ fun ReportsScreen(
                                 }
                             }
 
+                            if (selectedPartyForLedger != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(
+                                        "ALL" to "All Time",
+                                        "TODAY" to "Today",
+                                        "WEEK" to "This Week",
+                                        "MONTH" to "This Month",
+                                        "CUSTOM" to "Custom"
+                                    ).forEach { (key, label) ->
+                                        FilterChip(
+                                            selected = ledgerDatePreset == key,
+                                            onClick = {
+                                                ledgerDatePreset = key
+                                                if (key == "CUSTOM" && ledgerStartMillis == null && ledgerEndMillis == null) {
+                                                    val now = System.currentTimeMillis()
+                                                    val weekAgo = Calendar.getInstance().apply { add(Calendar.DAY_OF_MONTH, -7) }.timeInMillis
+                                                    ledgerStartMillis = weekAgo
+                                                    ledgerEndMillis = now
+                                                }
+                                            },
+                                            label = { Text(label, fontSize = 11.5.sp, maxLines = 1) },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        )
+                                    }
+                                }
+                                if (ledgerDatePreset == "CUSTOM") {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { openLedgerDatePicker(isStart = true) },
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                        ) {
+                                            Text(
+                                                text = "From: ${ledgerStartMillis?.let { ledgerDateFmt.format(Date(it)) } ?: "Start"}",
+                                                fontSize = 11.sp,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { openLedgerDatePicker(isStart = false) },
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                        ) {
+                                            Text(
+                                                text = "To: ${ledgerEndMillis?.let { ledgerDateFmt.format(Date(it)) } ?: "Today"}",
+                                                fontSize = 11.sp,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                ledgerDatePreset = "ALL"
+                                                ledgerStartMillis = null
+                                                ledgerEndMillis = null
+                                            },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(Icons.Default.Clear, contentDescription = "Clear Date Filter", tint = TeaRed)
+                                        }
+                                    }
+                                }
+                            }
+
                             if (selectedPartyForLedger == null) {
-                                val headers = listOf("#" to 32.dp, "Party Name" to 150.dp, "Type" to 84.dp, "Opening" to 96.dp, "Current Bal" to 104.dp, "Status" to 86.dp)
-                                val rows = parties.mapIndexed { idx, p ->
+                                val headers = listOf("#" to 32.dp, "Shop Name" to 150.dp, "Phone" to 96.dp, "Opening" to 96.dp, "Current Bal" to 104.dp, "Status" to 86.dp)
+                                val rows = filteredLedgerParties.mapIndexed { idx, p ->
                                     val status = when {
                                         p.currentBalance > 0.01 -> "Due"
                                         p.currentBalance < -0.01 -> "Payable"
                                         else -> "Settled"
                                     }
-                                    listOf("${idx + 1}", p.name, p.partyType, formatRs(p.openingBalance), formatRs(p.currentBalance), status)
+                                    listOf("${idx + 1}", p.name, p.phone.ifBlank { "-" }, formatRs(p.openingBalance), formatRs(p.currentBalance), status)
                                 }
-                                ReportBorderedTable(headers = headers, rows = rows, emptyMessage = "No parties added yet.")
+                                ReportBorderedTable(headers = headers, rows = rows, emptyMessage = "No shops match your search.")
                             } else {
                                 val party = selectedPartyForLedger!!
                                 val pTx = transactions.filter {
-                                    (it.partyId.isNotBlank() && it.partyId == party.id) ||
-                                        it.partyName.equals(party.name, ignoreCase = true)
+                                    ((it.partyId.isNotBlank() && it.partyId == party.id) ||
+                                        it.partyName.equals(party.name, ignoreCase = true)) &&
+                                        matchesLedgerPeriod(it.date)
                                 }.sortedBy { it.date }
                                 var running = party.openingBalance
                                 val headers = listOf("Date" to 86.dp, "Bill #" to 64.dp, "Type" to 78.dp, "Bill Amt" to 94.dp, "Paid/Rec." to 94.dp, "Balance" to 100.dp)
@@ -359,7 +638,7 @@ fun ReportsScreen(
                                         formatRs(running)
                                     )
                                 }
-                                ReportBorderedTable(headers = headers, rows = rows, emptyMessage = "No transactions for ${party.name} yet.")
+                                ReportBorderedTable(headers = headers, rows = rows, emptyMessage = "No transactions for ${party.name} in this period.")
                             }
                         }
                     }
@@ -421,6 +700,314 @@ fun ReportsScreen(
                         }
                     }
                     2 -> {
+                        // Delivery / Daily Sales & Distribution Summary View
+                        val distData = remember(transactions, deliveryDateMillis) {
+                            BusinessReportsHelper.calculateDailyDistribution(transactions, deliveryDateMillis)
+                        }
+                        var viewMode by remember { mutableIntStateOf(0) } // 0 = Product breakdown, 1 = Shop drops
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            // Date switcher
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val today = remember { Calendar.getInstance() }
+                                val isToday = deliveryCal.get(Calendar.YEAR) == today.get(Calendar.YEAR) &&
+                                    deliveryCal.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR)
+
+                                FilterChip(
+                                    selected = isToday,
+                                    onClick = { deliveryDateMillis = System.currentTimeMillis() },
+                                    label = { Text("Today") }
+                                )
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        val yest = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+                                        deliveryDateMillis = yest.timeInMillis
+                                    },
+                                    label = { Text("Yesterday") }
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = TeaGreenPrimary.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, TeaGreenPrimary.copy(alpha = 0.3f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { openDeliveryDatePicker() }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(Icons.Default.Event, contentDescription = null, tint = TeaGreenPrimary, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(distData.dateLabel, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = TeaGreenPrimary)
+                                    }
+                                }
+                            }
+
+                            // Hero KPI Strips
+                            ReportKpiStrip(
+                                items = listOf(
+                                    "CTN" to "${distData.totalCtns}",
+                                    "PKT" to "${distData.totalPkts}",
+                                    "BDL" to "${distData.totalBdls}",
+                                    "KGS" to formatNumberClean(distData.totalKgs)
+                                )
+                            )
+                            ReportKpiStrip(
+                                items = listOf(
+                                    "Drops" to "${distData.dropCount}",
+                                    "Revenue" to formatRs(distData.totalRevenue),
+                                    "Recovered" to formatRs(distData.totalReceived),
+                                    "Due" to formatRs(distData.totalBalance)
+                                )
+                            )
+
+                            Button(
+                                onClick = {
+                                    WhatsAppShareHelper.shareDailyDistributionToWhatsApp(
+                                        context = context,
+                                        profile = profile,
+                                        distData = distData
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = TeaWhatsApp),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("delivery_one_tap_whatsapp_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Send Daily Distribution on WhatsApp", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 12.5.sp)
+                            }
+
+                            // View Mode Switcher
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = viewMode == 0,
+                                    onClick = { viewMode = 0 },
+                                    label = { Text("Item Breakdown (${distData.itemBreakdowns.size})", fontSize = 11.5.sp) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                FilterChip(
+                                    selected = viewMode == 1,
+                                    onClick = { viewMode = 1 },
+                                    label = { Text("Shop Manifest (${distData.shopDeliveries.size})", fontSize = 11.5.sp) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            if (viewMode == 0) {
+                                val headers = listOf(
+                                    "#" to 34.dp,
+                                    "Item Name" to 150.dp,
+                                    "CTN" to 58.dp,
+                                    "PKT" to 58.dp,
+                                    "BDL" to 54.dp,
+                                    "Delivered KG" to 96.dp,
+                                    "Amount" to 96.dp
+                                )
+                                val rows = distData.itemBreakdowns.mapIndexed { idx, item ->
+                                    listOf(
+                                        "${idx + 1}",
+                                        item.itemName,
+                                        "${item.ctns}",
+                                        "${item.pkts}",
+                                        "${item.bdls}",
+                                        formatNumberClean(item.kgs),
+                                        formatRs(item.totalAmount)
+                                    )
+                                }
+                                ReportBorderedTable(
+                                    headers = headers,
+                                    rows = rows,
+                                    footerNote = "Total Delivered: ${distData.totalCtns} CTN | ${distData.totalPkts} PKT | ${formatNumberClean(distData.totalKgs)} KG",
+                                    emptyMessage = "No sales deliveries recorded on ${distData.dateLabel}."
+                                )
+                            } else {
+                                val headers = listOf(
+                                    "#" to 34.dp,
+                                    "Shop / Customer" to 140.dp,
+                                    "Inv #" to 64.dp,
+                                    "Time" to 68.dp,
+                                    "C/P/B/KG" to 110.dp,
+                                    "Bill Amt" to 90.dp,
+                                    "Due Amt" to 90.dp
+                                )
+                                val rows = distData.shopDeliveries.mapIndexed { idx, del ->
+                                    listOf(
+                                        "${idx + 1}",
+                                        del.shopName,
+                                        del.invoiceNo.ifBlank { "-" },
+                                        del.timeFormatted,
+                                        "${del.ctns}C/${del.pkts}P/${del.bdls}B/${formatNumberClean(del.kgs)}k",
+                                        formatRs(del.totalAmount),
+                                        formatRs(del.balanceDue)
+                                    )
+                                }
+                                ReportBorderedTable(
+                                    headers = headers,
+                                    rows = rows,
+                                    footerNote = "${distData.dropCount} Shop Drops • Total Sale: ${formatRs(distData.totalRevenue)}",
+                                    emptyMessage = "No shop deliveries on ${distData.dateLabel}."
+                                )
+                            }
+                        }
+                    }
+                    3 -> {
+                        // Profit & Loss Report View (Sirf Profit & Loss)
+                        val pnl = remember(transactions, items, pnlPeriod) {
+                            BusinessReportsHelper.calculateProfitAndLoss(transactions, items, pnlPeriod)
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            // Period filter chips
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("ALL" to "All Time", "TODAY" to "Today", "WEEK" to "This Week", "MONTH" to "This Month").forEach { (key, label) ->
+                                    FilterChip(
+                                        selected = pnlPeriod == key,
+                                        onClick = { pnlPeriod = key },
+                                        label = {
+                                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                                Text(label, fontSize = 11.sp, maxLines = 1)
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+
+                            // Profit & Loss Summary Cards (Sirf Profit aur Loss)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                                    shape = MaterialTheme.shapes.small,
+                                    tonalElevation = 1.dp,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text("Total Profit", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                                        Text(formatRs(pnl.totalProfit), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TeaGreenPrimary, maxLines = 1)
+                                    }
+                                }
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                                    shape = MaterialTheme.shapes.small,
+                                    tonalElevation = 1.dp,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text("Total Loss", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                                        Text(formatRs(pnl.totalLoss), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TeaRed, maxLines = 1)
+                                    }
+                                }
+                            }
+
+                            // Net Profit / Loss Banner
+                            val isProfitable = pnl.netProfit >= 0.0
+                            Surface(
+                                color = if (isProfitable) Color(0xFFE8F5E9) else Color(0xFFFFEBEE),
+                                border = BorderStroke(1.dp, if (isProfitable) TeaGreenPrimary else TeaRed),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column {
+                                        Text(
+                                            text = if (isProfitable) "NET PROFIT (NAFA)" else "NET LOSS (NUQSAN)",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (isProfitable) TeaGreenDark else TeaRed
+                                        )
+                                        Text(
+                                            text = pnl.periodLabel,
+                                            fontSize = 10.5.sp,
+                                            color = Color.DarkGray
+                                        )
+                                    }
+                                    Text(
+                                        text = formatRs(kotlin.math.abs(pnl.netProfit)),
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = if (isProfitable) TeaGreenDark else TeaRed
+                                    )
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    WhatsAppShareHelper.shareProfitAndLossToWhatsApp(
+                                        context = context,
+                                        profile = profile,
+                                        pnl = pnl
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = TeaWhatsApp),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("pnl_one_tap_whatsapp_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Send Profit & Loss on WhatsApp", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 12.5.sp)
+                            }
+
+                            // Profit & Loss Only Table
+                            val headers = listOf(
+                                "#" to 36.dp,
+                                "Item / Particulars" to 160.dp,
+                                "Profit (Rs)" to 96.dp,
+                                "Loss (Rs)" to 96.dp
+                            )
+                            val rows = buildList {
+                                pnl.productBreakdowns.forEach { p ->
+                                    val idx = size + 1
+                                    add(
+                                        listOf(
+                                            "$idx",
+                                            p.itemName,
+                                            if (p.grossProfit >= 0.0) formatRs(p.grossProfit) else "-",
+                                            if (p.grossProfit < 0.0) formatRs(-p.grossProfit) else "-"
+                                        )
+                                    )
+                                }
+                                if (pnl.invoiceDiscounts > 0.0) {
+                                    add(listOf("${size + 1}", "Bill Discounts", "-", formatRs(pnl.invoiceDiscounts)))
+                                }
+                                if (pnl.operatingExpenses > 0.0) {
+                                    add(listOf("${size + 1}", "Expenses", "-", formatRs(pnl.operatingExpenses)))
+                                }
+                            }
+                            ReportBorderedTable(
+                                headers = headers,
+                                rows = rows,
+                                footerNote = "Profit: ${formatRs(pnl.totalProfit)}  |  Loss: ${formatRs(pnl.totalLoss)}  |  ${if (isProfitable) "Net Profit" else "Net Loss"}: ${formatRs(kotlin.math.abs(pnl.netProfit))}",
+                                emptyMessage = "No profit or loss recorded for this period."
+                            )
+                        }
+                    }
+                    4 -> {
                         // Purchase Report View (Daily / Weekly / Monthly / All)
                         val purchases = remember(transactions, purchasePeriod) {
                             filterPurchasesByPeriod(transactions, purchasePeriod)
@@ -487,7 +1074,7 @@ fun ReportsScreen(
                         }
                     }
                     else -> {
-                        // Daily + Weekly + Monthly Summary Report View
+                        // Daily + Weekly + Monthly Summary Report View + Interactive Trend Graph
                         val periodRows = remember(transactions, summaryPeriod) {
                             groupTransactionsByPeriod(transactions, summaryPeriod)
                         }
@@ -495,11 +1082,22 @@ fun ReportsScreen(
                         val grandPurch = periodRows.sumOf { it.purchaseAmount }
                         val grandCtns = periodRows.sumOf { it.totalCtns }
                         val grandKgs = periodRows.sumOf { it.totalKgs }
+                        val chartPeriodMode = when (summaryPeriod) {
+                            "WEEKLY" -> AnalyticsPeriodMode.WEEKLY
+                            "MONTHLY" -> AnalyticsPeriodMode.MONTHLY
+                            else -> AnalyticsPeriodMode.DAILY
+                        }
 
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 listOf("DAILY" to "Daily", "WEEKLY" to "Weekly", "MONTHLY" to "Monthly").forEach { (key, label) ->
                                     FilterChip(
@@ -507,15 +1105,50 @@ fun ReportsScreen(
                                         onClick = { summaryPeriod = key },
                                         label = {
                                             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                                Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                                Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                             }
                                         },
                                         modifier = Modifier
                                             .weight(1f)
+                                            .heightIn(min = 48.dp)
                                             .testTag("summary_period_${key.lowercase()}")
                                     )
                                 }
+                                FilterChip(
+                                    selected = showSummaryChart,
+                                    onClick = { showSummaryChart = !showSummaryChart },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.ShowChart,
+                                            contentDescription = "Toggle Trend Graph",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text("Graph", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("summary_toggle_chart_button")
+                                )
                             }
+
+                            if (showSummaryChart) {
+                                SalesAnalyticsChartCard(
+                                    transactions = transactions,
+                                    externalPeriodMode = chartPeriodMode,
+                                    onPeriodModeChange = { mode ->
+                                        summaryPeriod = when (mode) {
+                                            AnalyticsPeriodMode.DAILY -> "DAILY"
+                                            AnalyticsPeriodMode.WEEKLY -> "WEEKLY"
+                                            AnalyticsPeriodMode.MONTHLY -> "MONTHLY"
+                                        }
+                                    },
+                                    defaultMetricMode = AnalyticsMetricMode.SALES_RECOVERY,
+                                    defaultChartStyle = AnalyticsChartStyle.TREND
+                                )
+                            }
+
                             ReportKpiStrip(
                                 items = listOf(
                                     "Sales" to formatRs(grandSales),
@@ -550,7 +1183,14 @@ fun ReportsScreen(
                                     formatRs(r.dueAmount)
                                 )
                             }
-                            ReportBorderedTable(headers = headers, rows = rows, emptyMessage = "No transactions recorded yet.")
+                            ReportBorderedTable(
+                                headers = headers,
+                                rows = rows,
+                                emptyMessage = "No transactions recorded yet.",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(340.dp)
+                            )
                         }
                     }
                 }
@@ -595,13 +1235,14 @@ private fun ReportBorderedTable(
     headers: List<Pair<String, Dp>>,
     rows: List<List<String>>,
     footerNote: String = "",
-    emptyMessage: String
+    emptyMessage: String,
+    modifier: Modifier = Modifier.fillMaxSize()
 ) {
     Surface(
         color = Color.White,
         shape = MaterialTheme.shapes.small,
         tonalElevation = 1.dp,
-        modifier = Modifier.fillMaxSize()
+        modifier = modifier
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             Box(

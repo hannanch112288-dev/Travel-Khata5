@@ -26,6 +26,7 @@ data class TeaItemEntity(
     val serialNo: Int = 0,
     val name: String,
     val category: String,
+    val warehouseName: String = DEFAULT_WAREHOUSE_NAME,
     val ctnWeightKg: Double = 20.0,
     val pktWeightKg: Double = 1.0,
     val bdlWeightKg: Double = 5.0,
@@ -93,6 +94,7 @@ fun TeaItemEntity.toDomain() = TeaItem(
     serialNo = serialNo,
     name = name,
     category = category,
+    warehouseName = warehouseName.ifBlank { DEFAULT_WAREHOUSE_NAME },
     ctnWeightKg = ctnWeightKg,
     pktWeightKg = pktWeightKg,
     bdlWeightKg = bdlWeightKg,
@@ -119,6 +121,7 @@ fun TeaItem.toEntity(idOverride: String = id) = TeaItemEntity(
     serialNo = serialNo,
     name = name,
     category = category,
+    warehouseName = warehouseName.trim().ifBlank { DEFAULT_WAREHOUSE_NAME },
     ctnWeightKg = ctnWeightKg,
     pktWeightKg = pktWeightKg,
     bdlWeightKg = bdlWeightKg,
@@ -313,7 +316,7 @@ interface TransactionDao {
 
 @Database(
     entities = [PartyEntity::class, TeaItemEntity::class, TransactionEntity::class],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class TravelKhataDatabase : RoomDatabase() {
@@ -342,6 +345,12 @@ abstract class TravelKhataDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tea_items ADD COLUMN warehouseName TEXT NOT NULL DEFAULT 'Main Warehouse'")
+            }
+        }
+
         fun getInstance(context: Context): TravelKhataDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -349,7 +358,7 @@ abstract class TravelKhataDatabase : RoomDatabase() {
                     TravelKhataDatabase::class.java,
                     "travel_khata.db"
                 )
-                    .addMigrations(MIGRATION_6_7)
+                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

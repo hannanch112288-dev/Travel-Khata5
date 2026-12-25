@@ -149,20 +149,20 @@ fun GmailDriveSyncCard(
                                 text = "Last Drive Backup: ${formatBackupDateTime(driveState.lastBackupTimeMillis)}",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp,
-                                color = TeaGreenDark
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                         if (driveState.lastBackupSummary.isNotBlank()) {
                             Text(
                                 text = driveState.lastBackupSummary,
                                 fontSize = 11.5.sp,
-                                color = Color(0xFF4B5563)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         } else {
                             Text(
                                 text = "Aapke Khata, Bills, Party Ledger, Warehouse aur Distributor data ka backup is Gmail ki Google Drive mein save hoga.",
                                 fontSize = 11.5.sp,
-                                color = Color(0xFF4B5563),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 lineHeight = 16.sp
                             )
                         }
@@ -198,13 +198,13 @@ fun GmailDriveSyncCard(
 
                 if (driveState.errorMessage != null) {
                     Surface(
-                        color = Color(0xFFFEE2E2),
+                        color = MaterialTheme.colorScheme.errorContainer,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = driveState.errorMessage,
-                            color = Color(0xFF991B1B),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
                             fontSize = 12.sp,
                             modifier = Modifier.padding(10.dp)
                         )
@@ -213,13 +213,13 @@ fun GmailDriveSyncCard(
 
                 if (driveState.statusMessage != null) {
                     Surface(
-                        color = TeaGreenPrimary.copy(alpha = 0.12f),
+                        color = MaterialTheme.colorScheme.primaryContainer,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = driveState.statusMessage,
-                            color = TeaGreenDark,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
                             modifier = Modifier.padding(10.dp)

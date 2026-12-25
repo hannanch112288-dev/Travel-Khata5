@@ -37,6 +37,76 @@ service cloud.firestore {
         (uids[0] is string && uids[0].size() <= 128);
     }
 
+    function isValidPartyData(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 60)) &&
+        (!('address' in data) || (data.address is string && data.address.size() <= 240)) &&
+        (!('town' in data) || (data.town is string && data.town.size() <= 120)) &&
+        data.partyType is string && data.partyType.size() >= 1 && data.partyType.size() <= 40 &&
+        data.openingBalance is number && data.openingBalance >= -10000000000 && data.openingBalance <= 10000000000 &&
+        data.currentBalance is number && data.currentBalance >= -10000000000 && data.currentBalance <= 10000000000 &&
+        data.deleted is bool &&
+        data.updatedAtMillis is number && data.updatedAtMillis >= 0 &&
+        (!('memberUids' in data) || isValidMemberUids(data.memberUids)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTransactionData(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        (!('partyId' in data) || (data.partyId is string && data.partyId.size() <= 128)) &&
+        (!('partyName' in data) || (data.partyName is string && data.partyName.size() <= 160)) &&
+        data.type is string && data.type in ['SALE', 'PURCHASE', 'SALE_RETURN', 'PAYMENT_IN', 'PAYMENT_OUT', 'RECOVERY', 'EXPENSE', 'CLAIM', 'GIFT_SCHEME', 'SPECIAL_SCHEME'] &&
+        (!('invoiceNo' in data) || (data.invoiceNo is string && data.invoiceNo.size() <= 64)) &&
+        (!('items' in data) || (data.items is list && data.items.size() <= 100 && (data.items.size() == 0 || data.items[0] is map))) &&
+        (!('subtotal' in data) || (data.subtotal is number && data.subtotal >= -10000000000 && data.subtotal <= 10000000000)) &&
+        (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= -10000000000 && data.discountAmount <= 10000000000)) &&
+        (!('taxAmount' in data) || (data.taxAmount is number && data.taxAmount >= -10000000000 && data.taxAmount <= 10000000000)) &&
+        data.totalAmount is number && data.totalAmount >= -10000000000 && data.totalAmount <= 10000000000 &&
+        data.paidAmount is number && data.paidAmount >= -10000000000 && data.paidAmount <= 10000000000 &&
+        (!('previousBalance' in data) || (data.previousBalance is number && data.previousBalance >= -10000000000 && data.previousBalance <= 10000000000)) &&
+        (!('currentBalance' in data) || (data.currentBalance is number && data.currentBalance >= -10000000000 && data.currentBalance <= 10000000000)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000)) &&
+        data.dateMillis is number && data.dateMillis >= 0 &&
+        data.deleted is bool &&
+        data.updatedAtMillis is number && data.updatedAtMillis >= 0 &&
+        (!('memberUids' in data) || isValidMemberUids(data.memberUids)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTeaItemData(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        (!('serialNo' in data) || (data.serialNo is number && data.serialNo >= 0 && data.serialNo <= 1000000)) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        data.category is string && data.category in ['CTN', 'PKT', 'BDL', 'KGS'] &&
+        data.warehouseName is string && data.warehouseName.size() >= 1 && data.warehouseName.size() <= 100 &&
+        (!('ctnWeightKg' in data) || (data.ctnWeightKg is number && data.ctnWeightKg >= 0 && data.ctnWeightKg <= 100000)) &&
+        (!('pktWeightKg' in data) || (data.pktWeightKg is number && data.pktWeightKg >= 0 && data.pktWeightKg <= 100000)) &&
+        (!('bdlWeightKg' in data) || (data.bdlWeightKg is number && data.bdlWeightKg >= 0 && data.bdlWeightKg <= 100000)) &&
+        (!('pktsPerCtn' in data) || (data.pktsPerCtn is number && data.pktsPerCtn >= 0 && data.pktsPerCtn <= 100000)) &&
+        (!('bdlsPerCtn' in data) || (data.bdlsPerCtn is number && data.bdlsPerCtn >= 0 && data.bdlsPerCtn <= 100000)) &&
+        data.stockCtns is number && data.stockCtns >= 0 && data.stockCtns <= 100000000 &&
+        data.stockPkts is number && data.stockPkts >= 0 && data.stockPkts <= 100000000 &&
+        data.stockBdls is number && data.stockBdls >= 0 && data.stockBdls <= 100000000 &&
+        (!('ctnStockKgs' in data) || (data.ctnStockKgs is number && data.ctnStockKgs >= 0 && data.ctnStockKgs <= 1000000000)) &&
+        (!('pktStockKgs' in data) || (data.pktStockKgs is number && data.pktStockKgs >= 0 && data.pktStockKgs <= 1000000000)) &&
+        (!('bdlStockKgs' in data) || (data.bdlStockKgs is number && data.bdlStockKgs >= 0 && data.bdlStockKgs <= 1000000000)) &&
+        data.stockKgs is number && data.stockKgs >= 0 && data.stockKgs <= 1000000000 &&
+        (!('minStockAlert' in data) || (data.minStockAlert is number && data.minStockAlert >= 0 && data.minStockAlert <= 1000000)) &&
+        (!('purchasePktRate' in data) || (data.purchasePktRate is number && data.purchasePktRate >= 0 && data.purchasePktRate <= 100000000)) &&
+        (!('purchaseCtnRate' in data) || (data.purchaseCtnRate is number && data.purchaseCtnRate >= 0 && data.purchaseCtnRate <= 100000000)) &&
+        (!('salePktRate' in data) || (data.salePktRate is number && data.salePktRate >= 0 && data.salePktRate <= 100000000)) &&
+        (!('saleCtnRate' in data) || (data.saleCtnRate is number && data.saleCtnRate >= 0 && data.saleCtnRate <= 100000000)) &&
+        (!('pricePerKg' in data) || (data.pricePerKg is number && data.pricePerKg >= 0 && data.pricePerKg <= 100000000)) &&
+        data.deleted is bool &&
+        data.updatedAtMillis is number && data.updatedAtMillis >= 0 &&
+        (!('memberUids' in data) || isValidMemberUids(data.memberUids)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     function isValidTeamMemberData(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
@@ -90,15 +160,60 @@ service cloud.firestore {
       allow read, write: if isSignedIn() && request.auth.uid == userId;
 
       match /parties/{partyId} {
-        allow read, write: if isSignedIn() && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+        allow get, delete: if isSignedIn() && request.auth.uid == userId && isValidId(partyId);
+        allow create: if isSignedIn() &&
+          request.auth.uid == userId &&
+          isValidId(partyId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'name', 'partyType', 'openingBalance', 'currentBalance', 'deleted', 'updatedAtMillis', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'name', 'phone', 'address', 'town', 'partyType', 'openingBalance', 'currentBalance', 'deleted', 'updatedAtMillis', 'createdAt', 'updatedAt']) &&
+          isValidPartyData(incoming());
+        allow update: if isSignedIn() &&
+          isValidPartyData(incoming()) &&
+          request.auth.uid == userId &&
+          isValidId(partyId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'town', 'partyType', 'openingBalance', 'currentBalance', 'deleted', 'updatedAtMillis', 'updatedAt']);
       }
 
       match /teaItems/{itemId} {
-        allow read, write: if isSignedIn() && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+        allow get, delete: if isSignedIn() && request.auth.uid == userId && isValidId(itemId);
+        allow create: if isSignedIn() &&
+          request.auth.uid == userId &&
+          isValidId(itemId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'name', 'category', 'warehouseName', 'stockCtns', 'stockPkts', 'stockBdls', 'stockKgs', 'deleted', 'updatedAtMillis', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'serialNo', 'name', 'category', 'warehouseName', 'ctnWeightKg', 'pktWeightKg', 'bdlWeightKg', 'pktsPerCtn', 'bdlsPerCtn', 'stockCtns', 'stockPkts', 'stockBdls', 'ctnStockKgs', 'pktStockKgs', 'bdlStockKgs', 'stockKgs', 'minStockAlert', 'purchasePktRate', 'purchaseCtnRate', 'salePktRate', 'saleCtnRate', 'pricePerKg', 'deleted', 'updatedAtMillis', 'createdAt', 'updatedAt']) &&
+          isValidTeaItemData(incoming());
+        allow update: if isSignedIn() &&
+          isValidTeaItemData(incoming()) &&
+          request.auth.uid == userId &&
+          isValidId(itemId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['serialNo', 'name', 'category', 'warehouseName', 'ctnWeightKg', 'pktWeightKg', 'bdlWeightKg', 'pktsPerCtn', 'bdlsPerCtn', 'stockCtns', 'stockPkts', 'stockBdls', 'ctnStockKgs', 'pktStockKgs', 'bdlStockKgs', 'stockKgs', 'minStockAlert', 'purchasePktRate', 'purchaseCtnRate', 'salePktRate', 'saleCtnRate', 'pricePerKg', 'deleted', 'updatedAtMillis', 'updatedAt']);
       }
 
       match /transactions/{txId} {
-        allow read, write: if isSignedIn() && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+        allow get, delete: if isSignedIn() && request.auth.uid == userId && isValidId(txId);
+        allow create: if isSignedIn() &&
+          request.auth.uid == userId &&
+          isValidId(txId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'type', 'totalAmount', 'paidAmount', 'dateMillis', 'deleted', 'updatedAtMillis', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'partyId', 'partyName', 'type', 'invoiceNo', 'items', 'subtotal', 'discountAmount', 'taxAmount', 'totalAmount', 'paidAmount', 'previousBalance', 'currentBalance', 'notes', 'dateMillis', 'deleted', 'updatedAtMillis', 'createdAt', 'updatedAt']) &&
+          isValidTransactionData(incoming());
+        allow update: if isSignedIn() &&
+          isValidTransactionData(incoming()) &&
+          request.auth.uid == userId &&
+          isValidId(txId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['partyId', 'partyName', 'type', 'invoiceNo', 'items', 'subtotal', 'discountAmount', 'taxAmount', 'totalAmount', 'paidAmount', 'previousBalance', 'currentBalance', 'notes', 'dateMillis', 'deleted', 'updatedAtMillis', 'updatedAt']);
       }
 
       match /teamMembers/{memberId} {
@@ -239,6 +354,81 @@ service cloud.firestore {
           (request.auth.uid in incoming().memberUids) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['memberId', 'memberName', 'entryType', 'partyName', 'amount', 'notes', 'dateMillis', 'deleted', 'updatedAtMillis', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(teamId) && isValidId(entryId) && existing().userId == request.auth.uid;
+      }
+
+      // Shared real-time customer accounts (parties)
+      match /parties/{partyId} {
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(partyId) && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn() &&
+          isValidId(teamId) && isValidId(partyId) &&
+          incoming().userId == request.auth.uid &&
+          ('memberUids' in incoming()) &&
+          (request.auth.uid in incoming().memberUids) &&
+          incoming().keys().hasAll(['userId', 'name', 'partyType', 'openingBalance', 'currentBalance', 'deleted', 'updatedAtMillis', 'memberUids', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'name', 'phone', 'address', 'town', 'partyType', 'openingBalance', 'currentBalance', 'deleted', 'updatedAtMillis', 'memberUids', 'createdAt', 'updatedAt']) &&
+          isValidPartyData(incoming()) &&
+          exists(/databases/$(database)/documents/teams/$(teamId)) &&
+          (request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)).data.memberUids);
+        allow update: if isSignedIn() &&
+          isValidPartyData(incoming()) &&
+          isValidId(teamId) && isValidId(partyId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (request.auth.uid in existing().memberUids) &&
+          (request.auth.uid in incoming().memberUids) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'town', 'partyType', 'openingBalance', 'currentBalance', 'deleted', 'updatedAtMillis', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(partyId) && existing().userId == request.auth.uid;
+      }
+
+      // Shared real-time invoices & ledger entries (transactions)
+      match /transactions/{txId} {
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(txId) && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn() &&
+          isValidId(teamId) && isValidId(txId) &&
+          incoming().userId == request.auth.uid &&
+          ('memberUids' in incoming()) &&
+          (request.auth.uid in incoming().memberUids) &&
+          incoming().keys().hasAll(['userId', 'type', 'totalAmount', 'paidAmount', 'dateMillis', 'deleted', 'updatedAtMillis', 'memberUids', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'partyId', 'partyName', 'type', 'invoiceNo', 'items', 'subtotal', 'discountAmount', 'taxAmount', 'totalAmount', 'paidAmount', 'previousBalance', 'currentBalance', 'notes', 'dateMillis', 'deleted', 'updatedAtMillis', 'memberUids', 'createdAt', 'updatedAt']) &&
+          isValidTransactionData(incoming()) &&
+          exists(/databases/$(database)/documents/teams/$(teamId)) &&
+          (request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)).data.memberUids);
+        allow update: if isSignedIn() &&
+          isValidTransactionData(incoming()) &&
+          isValidId(teamId) && isValidId(txId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (request.auth.uid in existing().memberUids) &&
+          (request.auth.uid in incoming().memberUids) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['partyId', 'partyName', 'type', 'invoiceNo', 'items', 'subtotal', 'discountAmount', 'taxAmount', 'totalAmount', 'paidAmount', 'previousBalance', 'currentBalance', 'notes', 'dateMillis', 'deleted', 'updatedAtMillis', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(txId) && existing().userId == request.auth.uid;
+      }
+
+      // Shared real-time tea stock inventory across warehouses
+      match /teaItems/{itemId} {
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids);
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(itemId) && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn() &&
+          isValidId(teamId) && isValidId(itemId) &&
+          incoming().userId == request.auth.uid &&
+          ('memberUids' in incoming()) &&
+          (request.auth.uid in incoming().memberUids) &&
+          incoming().keys().hasAll(['userId', 'name', 'category', 'warehouseName', 'stockCtns', 'stockPkts', 'stockBdls', 'stockKgs', 'deleted', 'updatedAtMillis', 'memberUids', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'serialNo', 'name', 'category', 'warehouseName', 'ctnWeightKg', 'pktWeightKg', 'bdlWeightKg', 'pktsPerCtn', 'bdlsPerCtn', 'stockCtns', 'stockPkts', 'stockBdls', 'ctnStockKgs', 'pktStockKgs', 'bdlStockKgs', 'stockKgs', 'minStockAlert', 'purchasePktRate', 'purchaseCtnRate', 'salePktRate', 'saleCtnRate', 'pricePerKg', 'deleted', 'updatedAtMillis', 'memberUids', 'createdAt', 'updatedAt']) &&
+          isValidTeaItemData(incoming()) &&
+          exists(/databases/$(database)/documents/teams/$(teamId)) &&
+          (request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)).data.memberUids);
+        allow update: if isSignedIn() &&
+          isValidTeaItemData(incoming()) &&
+          isValidId(teamId) && isValidId(itemId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (request.auth.uid in existing().memberUids) &&
+          (request.auth.uid in incoming().memberUids) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['serialNo', 'name', 'category', 'warehouseName', 'ctnWeightKg', 'pktWeightKg', 'bdlWeightKg', 'pktsPerCtn', 'bdlsPerCtn', 'stockCtns', 'stockPkts', 'stockBdls', 'ctnStockKgs', 'pktStockKgs', 'bdlStockKgs', 'stockKgs', 'minStockAlert', 'purchasePktRate', 'purchaseCtnRate', 'salePktRate', 'saleCtnRate', 'pricePerKg', 'deleted', 'updatedAtMillis', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(itemId) && existing().userId == request.auth.uid;
       }
     }
   }

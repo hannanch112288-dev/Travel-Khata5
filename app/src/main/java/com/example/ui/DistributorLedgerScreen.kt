@@ -7,7 +7,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -19,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
@@ -28,20 +31,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.DistributionProfileManager
+import com.example.R
+import com.example.data.DistributorCompanyManager
+import com.example.data.DistributorCompanyProfile
 import com.example.data.Party
 import com.example.data.TeaItem
 import com.example.data.TransactionItem
 import com.example.data.TransactionRecord
 import com.example.ui.theme.*
 import com.example.util.ReportPdfGenerator
+import com.example.util.WhatsAppShareHelper
 import com.example.util.createRsNumberFormat
 import com.example.util.formatInvoiceDate
 import com.example.util.formatNumberClean
@@ -61,7 +70,8 @@ enum class DistLedgerTab(val label: String) {
     SALE("Sale"),
     RECOVERY("Recovery"),
     CLAIMS("Claims"),
-    GIFT_SCHEME("Gift Scheme")
+    GIFT_SCHEME("Gift Scheme"),
+    SPECIAL_SCHEME("Special / T.O")
 }
 
 enum class DistPeriodFilter(val label: String) {
@@ -107,12 +117,13 @@ fun DistributorLedgerScreen(
     onUpdateTransaction: (TransactionRecord, TransactionRecord, (Boolean) -> Unit) -> Unit,
     onDeleteTransaction: (TransactionRecord) -> Unit,
     onSaveParty: (Party, (Boolean) -> Unit) -> Unit,
+    onDeleteParty: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
-    val profileManager = remember(context) { DistributionProfileManager(context) }
-    var distributionProfile by remember { mutableStateOf(profileManager.getProfile()) }
+    val companyManager = remember(context) { DistributorCompanyManager(context) }
+    var companyProfile by remember { mutableStateOf(companyManager.getCompanyProfile()) }
 
     var selectedTab by remember { mutableStateOf(DistLedgerTab.LEDGER) }
     var periodFilter by remember { mutableStateOf(DistPeriodFilter.ALL) }
@@ -120,12 +131,22 @@ fun DistributorLedgerScreen(
     var showAnalyticsChart by remember { mutableStateOf(false) }
     var selectedPartyFilter by remember { mutableStateOf<Party?>(null) }
 
+    // Keep selectedPartyFilter synced with latest Room party data
+    LaunchedEffect(parties) {
+        val current = selectedPartyFilter ?: return@LaunchedEffect
+        selectedPartyFilter = parties.firstOrNull {
+            (current.id.isNotBlank() && it.id == current.id) ||
+                it.name.equals(current.name, ignoreCase = true)
+        }
+    }
+
     // Dialog state controllers
     var showAddSaleDialog by remember { mutableStateOf(false) }
     var viewingSaleTx by remember { mutableStateOf<TransactionRecord?>(null) }
     var editingSaleTx by remember { mutableStateOf<TransactionRecord?>(null) }
 
     var showAddContactDialog by remember { mutableStateOf(false) }
+    var editingParty by remember { mutableStateOf<Party?>(null) }
     var showRecoveryDialog by remember { mutableStateOf(false) }
     var showAddClaimDialog by remember { mutableStateOf(false) }
     var showGiftSchemeDialog by remember { mutableStateOf(false) }
@@ -134,8 +155,10 @@ fun DistributorLedgerScreen(
     var showSpecialSchemeDialog by remember { mutableStateOf(false) }
     var viewingSpecialSchemeTx by remember { mutableStateOf<TransactionRecord?>(null) }
 
-    var showProfileDialog by remember { mutableStateOf(false) }
+    var viewingSimpleTx by remember { mutableStateOf<TransactionRecord?>(null) }
+    var showLedgerViewDialog by remember { mutableStateOf(false) }
     var pendingDeleteTx by remember { mutableStateOf<TransactionRecord?>(null) }
+    var pendingDeleteParty by remember { mutableStateOf<Party?>(null) }
 
     // Filter transactions
     val filteredTransactions = remember(transactions, periodFilter, searchQuery, selectedPartyFilter) {
@@ -143,7 +166,7 @@ fun DistributorLedgerScreen(
             val matchPeriod = matchesPeriod(tx.date, periodFilter)
             val matchSearch = matchesDistSearch(tx, searchQuery)
             val matchParty = selectedPartyFilter == null ||
-                    tx.partyId == selectedPartyFilter?.id ||
+                    (selectedPartyFilter!!.id.isNotBlank() && tx.partyId == selectedPartyFilter?.id) ||
                     tx.partyName.equals(selectedPartyFilter?.name, ignoreCase = true)
             matchPeriod && matchSearch && matchParty
         }
@@ -161,14 +184,28 @@ fun DistributorLedgerScreen(
     val giftSchemeList = remember(filteredTransactions) {
         filteredTransactions.filter { it.type == "GIFT_SCHEME" }
     }
+    val specialSchemeList = remember(filteredTransactions) {
+        filteredTransactions.filter { it.type == "SPECIAL_SCHEME" }
+    }
 
-    // Totals
+    // Totals (include opening balance when viewing full unfiltered period & partial paidAmount on sales)
+    val openingBalanceTotal = remember(selectedPartyFilter, parties, periodFilter, searchQuery) {
+        if (periodFilter == DistPeriodFilter.ALL && searchQuery.isBlank()) {
+            selectedPartyFilter?.openingBalance ?: parties.sumOf { it.openingBalance }
+        } else {
+            0.0
+        }
+    }
     val totalNetSale = remember(saleList) { saleList.sumOf { it.totalAmount } }
-    val totalRecovery = remember(recoveryList) {
-        recoveryList.sumOf { if (it.paidAmount > 0) it.paidAmount else it.totalAmount }
+    val totalSalePaid = remember(saleList) { saleList.sumOf { it.paidAmount } }
+    val totalRecovery = remember(recoveryList, totalSalePaid) {
+        recoveryList.sumOf { if (it.paidAmount > 0) it.paidAmount else it.totalAmount } + totalSalePaid
     }
     val totalClaims = remember(claimsList) { claimsList.sumOf { it.totalAmount } }
-    val totalMarketDue = (totalNetSale - totalRecovery - totalClaims).coerceAtLeast(0.0)
+    val totalReturns = remember(filteredTransactions) {
+        filteredTransactions.filter { it.type == "SALE_RETURN" }.sumOf { it.totalAmount - it.paidAmount }
+    }
+    val totalMarketDue = openingBalanceTotal + totalNetSale - totalRecovery - totalClaims - totalReturns
 
     val totalCtns = remember(saleList) {
         saleList.sumOf { tx -> tx.items.sumOf { it.ctns } }
@@ -231,7 +268,7 @@ fun DistributorLedgerScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (distributionProfile.name.isNotBlank()) distributionProfile.name else "Isolated Wholesale & Scheme Tracker",
+                            text = companyProfile.companyName.ifBlank { "Travel Khata" },
                             fontSize = 11.5.sp,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
                             maxLines = 1,
@@ -263,41 +300,36 @@ fun DistributorLedgerScreen(
                         )
                     }
 
-                    // Distributor Profile (Company Name, City, Address)
+                    // Open In-App Statement View
                     IconButton(
-                        onClick = { showProfileDialog = true },
-                        modifier = Modifier.size(48.dp).testTag("dist_profile_button")
+                        onClick = { showLedgerViewDialog = true },
+                        modifier = Modifier.size(48.dp).testTag("dist_top_view_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Business,
-                            contentDescription = "Distributor Profile",
-                            tint = TeaGreenDark
+                            imageVector = Icons.Default.Visibility,
+                            contentDescription = "View Distributor Ledger",
+                            tint = TeaGreenPrimary
                         )
                     }
 
                     // Share / Export Ledger PDF
                     IconButton(
                         onClick = {
-                            val partyForPdf = selectedPartyFilter ?: parties.firstOrNull() ?: Party(
-                                name = distributionProfile.name.ifBlank { "Distributor General Ledger" },
-                                phone = distributionProfile.mobile1,
-                                address = distributionProfile.address,
-                                currentBalance = totalMarketDue
-                            )
-                            val pdfFile = ReportPdfGenerator.generatePartyLedgerPdf(
+                            val pdfFile = ReportPdfGenerator.generateDistributorLedgerPdf(
                                 context = context,
-                                profile = distributionProfile,
-                                party = partyForPdf,
-                                allParties = parties,
-                                transactions = filteredTransactions
+                                companyProfile = companyProfile,
+                                distributor = selectedPartyFilter,
+                                transactions = filteredTransactions,
+                                periodLabel = periodFilter.label,
+                                openingBalanceOverride = openingBalanceTotal
                             )
-                            ReportPdfGenerator.savePdfToDownloads(
+                            val savedPath = ReportPdfGenerator.savePdfToDownloads(
                                 context = context,
                                 sourceFile = pdfFile,
-                                displayFileName = "Distributor_Ledger_${System.currentTimeMillis()}.pdf"
+                                displayFileName = "Distributor_Ledger_${(selectedPartyFilter?.name ?: "All").replace(Regex("[^a-zA-Z0-9_-]"), "_")}.pdf"
                             )
                             ReportPdfGenerator.openPdfPreview(context, pdfFile)
-                            Toast.makeText(context, "Ledger PDF Saved & Opened", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "PDF Saved: $savedPath", Toast.LENGTH_SHORT).show()
                         },
                         modifier = Modifier.size(48.dp).testTag("dist_share_pdf_button")
                     ) {
@@ -313,36 +345,6 @@ fun DistributorLedgerScreen(
                     titleContentColor = MaterialTheme.colorScheme.onSurface
                 )
             )
-        },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = {
-                    when (selectedTab) {
-                        DistLedgerTab.SALE -> showAddSaleDialog = true
-                        DistLedgerTab.RECOVERY -> showRecoveryDialog = true
-                        DistLedgerTab.CLAIMS -> showAddClaimDialog = true
-                        DistLedgerTab.GIFT_SCHEME -> showGiftSchemeDialog = true
-                        else -> showAddSaleDialog = true
-                    }
-                },
-                containerColor = when (selectedTab) {
-                    DistLedgerTab.RECOVERY -> RecoveryAccentColor
-                    DistLedgerTab.CLAIMS -> ClaimAccentColor
-                    DistLedgerTab.GIFT_SCHEME -> GiftAccentColor
-                    else -> TeaGreenDark
-                },
-                contentColor = Color.White,
-                shape = CircleShape,
-                modifier = Modifier
-                    .size(56.dp)
-                    .testTag("dist_fab_add_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "Add Entry",
-                    modifier = Modifier.size(26.dp)
-                )
-            }
         }
     ) { innerPadding ->
         Column(
@@ -350,93 +352,139 @@ fun DistributorLedgerScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Quick Action Buttons (2 Rows, clean M3 spacing)
-            DistQuickActionsSection(
-                onAddSale = { showAddSaleDialog = true },
-                onAddRecovery = { showRecoveryDialog = true },
-                onAddClaim = { showAddClaimDialog = true },
-                onAddGiftScheme = { showGiftSchemeDialog = true },
-                onAddSpecialScheme = { showSpecialSchemeDialog = true },
-                onAddDistributor = { showAddContactDialog = true }
-            )
-
-            // Search Bar for Sales Entries, Invoice Number, Party, Date
-            DistSearchBar(
-                query = searchQuery,
-                onQueryChange = { searchQuery = it },
-                onClear = { searchQuery = "" },
+            // Pinned at the very top: Travel Khata + Logo + Company + View / Download PDF / WhatsApp
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            )
-
-            // Sales Analytics Chart Card (Collapsible)
-            AnimatedVisibility(
-                visible = showAnalyticsChart,
-                enter = fadeIn(),
-                exit = fadeOut()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
             ) {
-                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
-                    SalesAnalyticsChartCard(
-                        transactions = saleList,
-                        onClose = { showAnalyticsChart = false }
-                    )
-                }
+                DistBrandCompanyLedgerHeaderCard(
+                    companyProfile = companyProfile,
+                    selectedDistributor = selectedPartyFilter,
+                    onEditDistributor = { party -> editingParty = party },
+                    onDeleteDistributor = { party -> pendingDeleteParty = party },
+                    onViewLedger = { showLedgerViewDialog = true },
+                    onDownloadPdf = {
+                        val pdfFile = ReportPdfGenerator.generateDistributorLedgerPdf(
+                            context = context,
+                            companyProfile = companyProfile,
+                            distributor = selectedPartyFilter,
+                            transactions = filteredTransactions,
+                            periodLabel = periodFilter.label,
+                            openingBalanceOverride = openingBalanceTotal
+                        )
+                        val savedPath = ReportPdfGenerator.savePdfToDownloads(
+                            context = context,
+                            sourceFile = pdfFile,
+                            displayFileName = "Distributor_Ledger_${(selectedPartyFilter?.name ?: "All").replace(Regex("[^a-zA-Z0-9_-]"), "_")}.pdf"
+                        )
+                        ReportPdfGenerator.openPdfPreview(context, pdfFile)
+                        Toast.makeText(context, "PDF Saved: $savedPath", Toast.LENGTH_LONG).show()
+                    },
+                    onWhatsAppShare = {
+                        WhatsAppShareHelper.shareDistributorLedgerToWhatsApp(
+                            context = context,
+                            companyProfile = companyProfile,
+                            distributor = selectedPartyFilter,
+                            transactions = filteredTransactions,
+                            periodLabel = periodFilter.label,
+                            openingBalanceOverride = openingBalanceTotal
+                        )
+                    }
+                )
             }
 
-            // Section Tabs: LEDGER, DAILY, WEEKLY, MONTHLY, SALE, RECOVERY, CLAIMS, GIFT_SCHEME
-            DistSectionTabsRow(
-                selectedTab = selectedTab,
-                onTabSelect = { selectedTab = it },
-                saleCount = saleList.size,
-                recoveryCount = recoveryList.size,
-                claimCount = claimsList.size,
-                giftCount = giftSchemeList.size
-            )
-
-            // Period Filter Row: All, Today, This Week, This Month
-            DistPeriodFilterRow(
-                currentFilter = periodFilter,
-                onFilterSelected = { periodFilter = it }
-            )
-
-            // Main Content Lists
+            // Scrollable Controls & Main Content Lists
             LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(top = 6.dp, bottom = 80.dp)
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp)
             ) {
+                item(key = "dist_search_bar") {
+                    DistSearchBar(
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
+                        onClear = { searchQuery = "" },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 2.dp)
+                    )
+                }
+
+                if (showAnalyticsChart) {
+                    item(key = "dist_analytics_chart") {
+                        Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                            SalesAnalyticsChartCard(
+                                transactions = filteredTransactions,
+                                defaultMode = AnalyticsPeriodMode.DAILY,
+                                onClose = { showAnalyticsChart = false }
+                            )
+                        }
+                    }
+                }
+
+                item(key = "dist_section_tabs") {
+                    DistSectionTabsRow(
+                        selectedTab = selectedTab,
+                        onTabSelect = { selectedTab = it },
+                        saleCount = saleList.size,
+                        recoveryCount = recoveryList.size,
+                        claimCount = claimsList.size,
+                        giftCount = giftSchemeList.size,
+                        specialCount = specialSchemeList.size
+                    )
+                }
+
+                item(key = "dist_period_filter") {
+                    DistPeriodFilterRow(
+                        currentFilter = periodFilter,
+                        onFilterSelected = { periodFilter = it }
+                    )
+                }
+
+                item(key = "dist_distributor_selector") {
+                    DistDistributorSelectorRow(
+                        parties = parties,
+                        selectedParty = selectedPartyFilter,
+                        onSelectParty = { selectedPartyFilter = it }
+                    )
+                }
+
                 when (selectedTab) {
                     DistLedgerTab.LEDGER -> {
                         item(key = "ledger_summary") {
-                            DistLedgerSummaryBanner(
-                                totalNetSale = totalNetSale,
-                                totalRecovery = totalRecovery,
-                                totalClaims = totalClaims,
-                                totalMarketDue = totalMarketDue
-                            )
+                            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                                DistLedgerSummaryBanner(
+                                    openingBalance = openingBalanceTotal,
+                                    totalNetSale = totalNetSale,
+                                    totalRecovery = totalRecovery,
+                                    totalClaims = totalClaims,
+                                    totalMarketDue = totalMarketDue
+                                )
+                            }
                         }
 
-                        val ledgerRows = buildLedgerRows(filteredTransactions)
+                        val ledgerRows = buildLedgerRows(filteredTransactions, openingBalanceTotal)
                         if (ledgerRows.isEmpty()) {
                             item(key = "empty_ledger") {
                                 DistEmptyState(message = "No distributor transactions found for this period.")
                             }
                         } else {
                             items(ledgerRows, key = { it.tx.id.ifBlank { it.tx.invoiceNo + it.tx.date } }) { row ->
-                                DistLedgerEntryCard(
-                                    row = row,
-                                    onClick = {
-                                        when (row.tx.type) {
-                                            "SALE" -> viewingSaleTx = row.tx
-                                            "GIFT_SCHEME" -> viewingGiftTx = row.tx
-                                            "SPECIAL_SCHEME" -> viewingSpecialSchemeTx = row.tx
-                                        }
-                                    },
-                                    onDelete = { pendingDeleteTx = row.tx }
-                                )
+                                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                                    DistLedgerEntryCard(
+                                        row = row,
+                                        onClick = {
+                                            when (row.tx.type) {
+                                                "SALE" -> viewingSaleTx = row.tx
+                                                "GIFT_SCHEME" -> viewingGiftTx = row.tx
+                                                "SPECIAL_SCHEME" -> viewingSpecialSchemeTx = row.tx
+                                                else -> viewingSimpleTx = row.tx
+                                            }
+                                        },
+                                        onDelete = { pendingDeleteTx = row.tx }
+                                    )
+                                }
                             }
                         }
                     }
@@ -449,7 +497,9 @@ fun DistributorLedgerScreen(
                             }
                         } else {
                             items(dailySummaries, key = { it.title }) { summary ->
-                                DistPeriodSummaryCard(summary = summary)
+                                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                                    DistPeriodSummaryCard(summary = summary)
+                                }
                             }
                         }
                     }
@@ -462,7 +512,9 @@ fun DistributorLedgerScreen(
                             }
                         } else {
                             items(weeklySummaries, key = { it.title }) { summary ->
-                                DistPeriodSummaryCard(summary = summary)
+                                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                                    DistPeriodSummaryCard(summary = summary)
+                                }
                             }
                         }
                     }
@@ -475,19 +527,23 @@ fun DistributorLedgerScreen(
                             }
                         } else {
                             items(monthlySummaries, key = { it.title }) { summary ->
-                                DistPeriodSummaryCard(summary = summary)
+                                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                                    DistPeriodSummaryCard(summary = summary)
+                                }
                             }
                         }
                     }
 
                     DistLedgerTab.SALE -> {
                         item(key = "sale_totals") {
-                            DistTotalsBanner(
-                                title = "Total Sales",
-                                primaryValue = formatRs(totalNetSale),
-                                subtitle = "${saleList.size} Invoices • $totalCtns CTN • ${formatNumberClean(totalKgs)} KGS",
-                                color = SaleAccentColor
-                            )
+                            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                                DistTotalsBanner(
+                                    title = "Total Sales",
+                                    primaryValue = formatRs(totalNetSale),
+                                    subtitle = "${saleList.size} Invoices • $totalCtns CTN • ${formatNumberClean(totalKgs)} KGS",
+                                    color = SaleAccentColor
+                                )
+                            }
                         }
                         if (saleList.isEmpty()) {
                             item(key = "empty_sales") {
@@ -495,23 +551,27 @@ fun DistributorLedgerScreen(
                             }
                         } else {
                             items(saleList, key = { it.id.ifBlank { it.invoiceNo + it.date } }) { tx ->
-                                DistSaleCard(
-                                    tx = tx,
-                                    onClick = { viewingSaleTx = tx },
-                                    onDelete = { pendingDeleteTx = tx }
-                                )
+                                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                                    DistSaleCard(
+                                        tx = tx,
+                                        onClick = { viewingSaleTx = tx },
+                                        onDelete = { pendingDeleteTx = tx }
+                                    )
+                                }
                             }
                         }
                     }
 
                     DistLedgerTab.RECOVERY -> {
                         item(key = "recovery_totals") {
-                            DistTotalsBanner(
-                                title = "Total Recovery",
-                                primaryValue = formatRs(totalRecovery),
-                                subtitle = "${recoveryList.size} Payment Vouchers recorded",
-                                color = RecoveryAccentColor
-                            )
+                            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                                DistTotalsBanner(
+                                    title = "Total Recovery",
+                                    primaryValue = formatRs(totalRecovery),
+                                    subtitle = "${recoveryList.size} Payment Vouchers recorded",
+                                    color = RecoveryAccentColor
+                                )
+                            }
                         }
                         if (recoveryList.isEmpty()) {
                             item(key = "empty_recovery") {
@@ -519,22 +579,27 @@ fun DistributorLedgerScreen(
                             }
                         } else {
                             items(recoveryList, key = { it.id.ifBlank { it.invoiceNo + it.date } }) { tx ->
-                                DistRecoveryCard(
-                                    tx = tx,
-                                    onDelete = { pendingDeleteTx = tx }
-                                )
+                                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                                    DistRecoveryCard(
+                                        tx = tx,
+                                        onClick = { viewingSimpleTx = tx },
+                                        onDelete = { pendingDeleteTx = tx }
+                                    )
+                                }
                             }
                         }
                     }
 
                     DistLedgerTab.CLAIMS -> {
                         item(key = "claims_totals") {
-                            DistTotalsBanner(
-                                title = "Total Claims & Returns",
-                                primaryValue = formatRs(totalClaims),
-                                subtitle = "${claimsList.size} Claims Recorded",
-                                color = ClaimAccentColor
-                            )
+                            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                                DistTotalsBanner(
+                                    title = "Total Claims & Returns",
+                                    primaryValue = formatRs(totalClaims),
+                                    subtitle = "${claimsList.size} Claims Recorded",
+                                    color = ClaimAccentColor
+                                )
+                            }
                         }
                         if (claimsList.isEmpty()) {
                             item(key = "empty_claims") {
@@ -542,34 +607,70 @@ fun DistributorLedgerScreen(
                             }
                         } else {
                             items(claimsList, key = { it.id.ifBlank { it.invoiceNo + it.date } }) { tx ->
-                                DistClaimCard(
-                                    tx = tx,
-                                    onDelete = { pendingDeleteTx = tx }
-                                )
+                                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                                    DistClaimCard(
+                                        tx = tx,
+                                        onClick = { viewingSimpleTx = tx },
+                                        onDelete = { pendingDeleteTx = tx }
+                                    )
+                                }
                             }
                         }
                     }
 
                     DistLedgerTab.GIFT_SCHEME -> {
                         item(key = "gift_scheme_totals") {
-                            DistTotalsBanner(
-                                title = "Gift Schemes",
-                                primaryValue = "${giftSchemeList.size} Schemes",
-                                subtitle = "Promotional Gifts & Town Allocation",
-                                color = GiftAccentColor
-                            )
+                            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                                DistTotalsBanner(
+                                    title = "Gift Schemes",
+                                    primaryValue = "${giftSchemeList.size} Schemes",
+                                    subtitle = "Promotional Gifts & Town Allocation",
+                                    color = GiftAccentColor
+                                )
+                            }
                         }
                         if (giftSchemeList.isEmpty()) {
                             item(key = "empty_gift_scheme") {
-                                DistEmptyState(message = "No gift scheme entries found. Click '+ Gift Scheme' to register gifts.")
+                                DistEmptyState(message = "No gift scheme entries found. Click '+ Gift' to register gifts.")
                             }
                         } else {
                             items(giftSchemeList, key = { it.id.ifBlank { it.invoiceNo + it.date } }) { tx ->
-                                DistGiftSchemeCard(
-                                    tx = tx,
-                                    onClick = { viewingGiftTx = tx },
-                                    onDelete = { pendingDeleteTx = tx }
+                                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                                    DistGiftSchemeCard(
+                                        tx = tx,
+                                        onClick = { viewingGiftTx = tx },
+                                        onDelete = { pendingDeleteTx = tx }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    DistLedgerTab.SPECIAL_SCHEME -> {
+                        item(key = "special_scheme_totals") {
+                            val totalSpecialAmt = specialSchemeList.sumOf { it.totalAmount }
+                            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                                DistTotalsBanner(
+                                    title = "Special Schemes / T.O",
+                                    primaryValue = if (totalSpecialAmt > 0.0) formatRs(totalSpecialAmt) else "${specialSchemeList.size} Schemes",
+                                    subtitle = "${specialSchemeList.size} Turnover / Bonus Records",
+                                    color = SpecialSchemeAccentColor
                                 )
+                            }
+                        }
+                        if (specialSchemeList.isEmpty()) {
+                            item(key = "empty_special_scheme") {
+                                DistEmptyState(message = "No special scheme / T.O entries found. Click 'Special / T.O' to add.")
+                            }
+                        } else {
+                            items(specialSchemeList, key = { it.id.ifBlank { it.invoiceNo + it.date } }) { tx ->
+                                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                                    DistSpecialSchemeCard(
+                                        tx = tx,
+                                        onClick = { viewingSpecialSchemeTx = tx },
+                                        onDelete = { pendingDeleteTx = tx }
+                                    )
+                                }
                             }
                         }
                     }
@@ -588,11 +689,8 @@ fun DistributorLedgerScreen(
             nextInvoiceNumber = editing?.invoiceNo ?: nextInvoiceNumber,
             editingTx = editing,
             onRequestAddDistributor = { showAddContactDialog = true },
-            onViewSale = { previewTx ->
-                showAddSaleDialog = false
-                editingSaleTx = null
-                viewingSaleTx = previewTx
-            },
+            onViewSale = null,
+            onDeleteSale = if (editing != null) { { tx -> pendingDeleteTx = tx } } else null,
             onDismiss = {
                 showAddSaleDialog = false
                 editingSaleTx = null
@@ -604,7 +702,6 @@ fun DistributorLedgerScreen(
                         if (success) {
                             editingSaleTx = null
                             showAddSaleDialog = false
-                            Toast.makeText(context, "Sale Updated", Toast.LENGTH_SHORT).show()
                         }
                     }
                 } else {
@@ -612,7 +709,6 @@ fun DistributorLedgerScreen(
                         callback(success)
                         if (success) {
                             showAddSaleDialog = false
-                            Toast.makeText(context, "Sale Added", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
@@ -638,16 +734,23 @@ fun DistributorLedgerScreen(
         )
     }
 
-    // 3. Add Contact / Distributor Dialog
-    if (showAddContactDialog) {
+    // 3. Add / Edit Contact / Distributor Dialog
+    if (showAddContactDialog || editingParty != null) {
         AddDistributorContactDialog(
-            onDismiss = { showAddContactDialog = false },
+            editingParty = editingParty,
+            onDismiss = {
+                showAddContactDialog = false
+                editingParty = null
+            },
             onSaveDistributor = { party, callback ->
                 onSaveParty(party) { success ->
                     callback(success)
                     if (success) {
+                        if (!showAddSaleDialog) {
+                            selectedPartyFilter = party
+                        }
                         showAddContactDialog = false
-                        Toast.makeText(context, "Distributor Saved", Toast.LENGTH_SHORT).show()
+                        editingParty = null
                     }
                 }
             }
@@ -684,7 +787,6 @@ fun DistributorLedgerScreen(
                     callback(success)
                     if (success) {
                         showAddClaimDialog = false
-                        Toast.makeText(context, "Claim Recorded", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -702,7 +804,6 @@ fun DistributorLedgerScreen(
                     callback(success)
                     if (success) {
                         showGiftSchemeDialog = false
-                        Toast.makeText(context, "Gift Scheme Saved", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -734,7 +835,6 @@ fun DistributorLedgerScreen(
                     callback(success)
                     if (success) {
                         showSpecialSchemeDialog = false
-                        Toast.makeText(context, "Special Scheme / T.O Saved", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -755,26 +855,7 @@ fun DistributorLedgerScreen(
         )
     }
 
-    // 10. Distributor Profile Dialog
-    if (showProfileDialog) {
-        DistributorProfileDialog(
-            totalNetSale = totalNetSale,
-            totalRecovery = totalRecovery,
-            totalClaims = totalClaims,
-            totalMarketDue = totalMarketDue,
-            distributorCount = parties.size,
-            onRequestAddDistributor = {
-                showProfileDialog = false
-                showAddContactDialog = true
-            },
-            onProfileUpdated = { updated ->
-                distributionProfile = updated
-            },
-            onDismiss = { showProfileDialog = false }
-        )
-    }
-
-    // 11. Delete Transaction Confirmation Dialog
+    // 10. Delete Transaction Confirmation Dialog
     pendingDeleteTx?.let { tx ->
         AlertDialog(
             onDismissRequest = { pendingDeleteTx = null },
@@ -800,6 +881,143 @@ fun DistributorLedgerScreen(
                     onClick = { pendingDeleteTx = null },
                     modifier = Modifier.testTag("cancel_delete_button")
                 ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // 12. Simple Entry Details Dialog (Recovery / Claim / Return) with PDF + WhatsApp
+    viewingSimpleTx?.let { tx ->
+        val amt = if (tx.type == "PAYMENT_IN" || tx.type == "RECOVERY") {
+            if (tx.paidAmount > 0) tx.paidAmount else tx.totalAmount
+        } else {
+            tx.totalAmount
+        }
+        val entryParty = parties.firstOrNull {
+            (it.id.isNotBlank() && it.id == tx.partyId) || it.name.equals(tx.partyName, ignoreCase = true)
+        }
+        AlertDialog(
+            onDismissRequest = { viewingSimpleTx = null },
+            title = {
+                Text(
+                    text = "${tx.type.replace("_", " ")} #${tx.invoiceNo}",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Distributor: ${tx.partyName.ifBlank { "Distributor" }}", fontWeight = FontWeight.SemiBold)
+                    Text("Date: ${formatInvoiceDate(tx.date)}", fontSize = 12.sp)
+                    Text("Amount: ${formatRs(amt)}", fontWeight = FontWeight.Bold, color = TeaGreenDark, fontSize = 16.sp)
+                    if (tx.notes.isNotBlank()) {
+                        Text("Notes: ${tx.notes}", fontSize = 12.5.sp)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val file = ReportPdfGenerator.generateDistributorLedgerPdf(
+                                    context = context,
+                                    companyProfile = companyProfile,
+                                    distributor = entryParty,
+                                    transactions = listOf(tx),
+                                    periodLabel = formatInvoiceDate(tx.date),
+                                    openingBalanceOverride = 0.0
+                                )
+                                val saved = ReportPdfGenerator.savePdfToDownloads(
+                                    context,
+                                    file,
+                                    "Distributor_${tx.type}_${tx.invoiceNo}.pdf"
+                                )
+                                ReportPdfGenerator.openPdfPreview(context, file)
+                                Toast.makeText(context, "PDF Saved: $saved", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp)
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("PDF", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = {
+                                WhatsAppShareHelper.shareDistributorLedgerToWhatsApp(
+                                    context = context,
+                                    companyProfile = companyProfile,
+                                    distributor = entryParty,
+                                    transactions = listOf(tx),
+                                    periodLabel = formatInvoiceDate(tx.date),
+                                    openingBalanceOverride = 0.0
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = TeaWhatsApp),
+                            modifier = Modifier.weight(1.1f).height(48.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("WhatsApp", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { viewingSimpleTx = null }) {
+                    Text("Close")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        viewingSimpleTx = null
+                        pendingDeleteTx = tx
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = TeaRed)
+                ) {
+                    Text("Delete")
+                }
+            }
+        )
+    }
+
+    // 13. Full In-App Statement View Dialog with PDF Download & WhatsApp
+    if (showLedgerViewDialog) {
+        DistributorLedgerViewDialog(
+            companyProfile = companyProfile,
+            distributor = selectedPartyFilter,
+            transactions = filteredTransactions,
+            openingBalance = openingBalanceTotal,
+            periodLabel = periodFilter.label,
+            onDismiss = { showLedgerViewDialog = false }
+        )
+    }
+
+    // 13. Delete Distributor Confirmation Dialog
+    pendingDeleteParty?.let { party ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteParty = null },
+            title = { Text("Delete Distributor?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("Remove ${party.name} from your distributor list? Existing bills/recoveries remain in history.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteParty(party.id)
+                        if (selectedPartyFilter?.id == party.id) {
+                            selectedPartyFilter = null
+                        }
+                        pendingDeleteParty = null
+                        Toast.makeText(context, "Distributor deleted", Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = TeaRed)
+                ) {
+                    Text("Delete", color = Color.White)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { pendingDeleteParty = null }) {
                     Text("Cancel")
                 }
             }
@@ -855,13 +1073,13 @@ private fun DistQuickActionsSection(
             )
         }
 
-        // Row 2: Gift Scheme, Special Scheme / T.O, Distributor Contact
+        // Row 2: Gift, Special / T.O, Add Distributor (Prominent Active Button)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             DistActionChip(
-                label = "+ Gift Scheme",
+                label = "+ Gift",
                 icon = Icons.Default.CardGiftcard,
                 color = GiftAccentColor,
                 modifier = Modifier.weight(0.95f),
@@ -869,18 +1087,19 @@ private fun DistQuickActionsSection(
                 tag = "quick_action_gift_scheme"
             )
             DistActionChip(
-                label = "Special Scheme / T.O",
+                label = "Special / T.O",
                 icon = Icons.Default.LocalOffer,
                 color = SpecialSchemeAccentColor,
-                modifier = Modifier.weight(1.22f),
+                modifier = Modifier.weight(1.0f),
                 onClick = onAddSpecialScheme,
                 tag = "quick_action_special_scheme"
             )
             DistActionChip(
                 label = "+ Distributor",
-                icon = Icons.Default.Person,
+                icon = Icons.Default.PersonAdd,
                 color = TeaGreenPrimary,
-                modifier = Modifier.weight(0.93f),
+                filled = true,
+                modifier = Modifier.weight(1.1f),
                 onClick = onAddDistributor,
                 tag = "quick_action_add_distributor"
             )
@@ -894,14 +1113,15 @@ private fun DistActionChip(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     color: Color,
     modifier: Modifier = Modifier,
+    filled: Boolean = false,
     onClick: () -> Unit,
     tag: String
 ) {
     Surface(
         onClick = onClick,
-        color = color.copy(alpha = 0.12f),
+        color = if (filled) color else color.copy(alpha = 0.12f),
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.35f)),
+        border = BorderStroke(1.dp, if (filled) color else color.copy(alpha = 0.35f)),
         modifier = modifier
             .height(48.dp)
             .testTag(tag)
@@ -909,22 +1129,22 @@ private fun DistActionChip(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 4.dp),
+                .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = color,
+                tint = if (filled) Color.White else color,
                 modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = label,
-                fontSize = if (label.length > 15) 10.sp else 11.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = color,
+                color = if (filled) Color.White else color,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -994,7 +1214,8 @@ private fun DistSectionTabsRow(
     saleCount: Int,
     recoveryCount: Int,
     claimCount: Int,
-    giftCount: Int
+    giftCount: Int,
+    specialCount: Int
 ) {
     LazyRow(
         modifier = Modifier
@@ -1010,6 +1231,7 @@ private fun DistSectionTabsRow(
                 DistLedgerTab.RECOVERY -> RecoveryAccentColor
                 DistLedgerTab.CLAIMS -> ClaimAccentColor
                 DistLedgerTab.GIFT_SCHEME -> GiftAccentColor
+                DistLedgerTab.SPECIAL_SCHEME -> SpecialSchemeAccentColor
                 else -> TeaGreenDark
             }
             val badgeCount = when (tab) {
@@ -1017,6 +1239,7 @@ private fun DistSectionTabsRow(
                 DistLedgerTab.RECOVERY -> recoveryCount
                 DistLedgerTab.CLAIMS -> claimCount
                 DistLedgerTab.GIFT_SCHEME -> giftCount
+                DistLedgerTab.SPECIAL_SCHEME -> specialCount
                 else -> 0
             }
 
@@ -1029,13 +1252,12 @@ private fun DistSectionTabsRow(
                     if (isSelected) tabColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
                 ),
                 modifier = Modifier
-                    .height(38.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("dist_tab_${tab.name.lowercase()}")
             ) {
                 Row(
                     modifier = Modifier
-                        .fillMaxHeight()
-                        .padding(horizontal = 10.dp),
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -1076,7 +1298,7 @@ private fun DistPeriodFilterRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 4.dp),
+            .padding(horizontal = 14.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         DistPeriodFilter.values().forEach { filter ->
@@ -1091,11 +1313,11 @@ private fun DistPeriodFilterRow(
                 ),
                 modifier = Modifier
                     .weight(1f)
-                    .height(34.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("period_filter_${filter.name.lowercase()}")
             ) {
                 Box(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -1110,10 +1332,290 @@ private fun DistPeriodFilterRow(
     }
 }
 
+// --- Distributor Selector Chips ---
+
+@Composable
+private fun DistDistributorSelectorRow(
+    parties: List<Party>,
+    selectedParty: Party?,
+    onSelectParty: (Party?) -> Unit
+) {
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        item(key = "all_distributors") {
+            val isAll = selectedParty == null
+            FilterChip(
+                selected = isAll,
+                onClick = { onSelectParty(null) },
+                label = {
+                    Text(
+                        text = "All Distributors (${parties.size})",
+                        fontSize = 11.5.sp,
+                        fontWeight = if (isAll) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("dist_selector_all")
+            )
+        }
+        items(parties, key = { it.id.ifBlank { it.name } }) { party ->
+            val isSelected = selectedParty?.id == party.id && selectedParty.name == party.name
+            FilterChip(
+                selected = isSelected,
+                onClick = { onSelectParty(if (isSelected) null else party) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Store,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = party.name,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("dist_selector_${party.id.ifBlank { party.name }}")
+            )
+        }
+    }
+}
+
+// --- Travel Khata + Logo + Company Header above every Distributor's Ledger ---
+
+@Composable
+private fun DistBrandCompanyLedgerHeaderCard(
+    companyProfile: DistributorCompanyProfile,
+    selectedDistributor: Party?,
+    onEditDistributor: (Party) -> Unit = {},
+    onDeleteDistributor: (Party) -> Unit = {},
+    onViewLedger: () -> Unit = {},
+    onDownloadPdf: () -> Unit = {},
+    onWhatsAppShare: () -> Unit = {}
+) {
+    val companyLogoBitmap = remember(companyProfile.logoPath) {
+        DistributorCompanyManager.loadLogoBitmap(companyProfile.logoPath)
+    }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.2.dp, TeaGold.copy(alpha = 0.55f)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("dist_brand_company_header_card")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Top Brand Row: Travel Khata + Logo above Company Name + Company Logo
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Brush.horizontalGradient(listOf(TeaGreenDark, TeaGreenPrimary)))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.bg_bill_logo),
+                    contentDescription = "Travel Khata Logo",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(1.5.dp, TeaGold, RoundedCornerShape(10.dp))
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Travel Khata",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = TeaGold,
+                        letterSpacing = 0.4.sp
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        if (companyLogoBitmap != null) {
+                            Image(
+                                bitmap = companyLogoBitmap.asImageBitmap(),
+                                contentDescription = "Company Logo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color.White)
+                                    .border(1.dp, TeaGold.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
+                            )
+                        }
+                        Text(
+                            text = companyProfile.companyName.ifBlank { "Distributor Ledger" },
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    val location = listOf(companyProfile.address, companyProfile.city)
+                        .filter { it.isNotBlank() }
+                        .joinToString(", ")
+                    if (location.isNotBlank()) {
+                        Text(
+                            text = location,
+                            fontSize = 11.sp,
+                            color = Color.White.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // Distributor context strip directly below Company Name
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(TeaGold.copy(alpha = 0.14f))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AccountBalance,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Column {
+                        Text(
+                            text = if (selectedDistributor != null) {
+                                "Distributor: ${selectedDistributor.name}"
+                            } else {
+                                "Distributor Ledger (All Distributors)"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (selectedDistributor != null && selectedDistributor.phone.isNotBlank()) {
+                            Text(
+                                text = selectedDistributor.phone,
+                                fontSize = 10.5.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+                if (selectedDistributor != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { onEditDistributor(selectedDistributor) },
+                            modifier = Modifier.size(48.dp).testTag("dist_edit_selected_distributor_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Edit Selected Distributor",
+                                tint = TeaGreenPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { onDeleteDistributor(selectedDistributor) },
+                            modifier = Modifier.size(48.dp).testTag("dist_delete_selected_distributor_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Delete Selected Distributor",
+                                tint = TeaRed,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Direct View / Download PDF / WhatsApp Send Action Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onViewLedger,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("dist_ledger_view_button")
+                ) {
+                    Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("View", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+                Button(
+                    onClick = onDownloadPdf,
+                    colors = ButtonDefaults.buttonColors(containerColor = TeaGreenDark),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier
+                        .weight(1.1f)
+                        .height(48.dp)
+                        .testTag("dist_ledger_download_pdf_button")
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("PDF", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+                Button(
+                    onClick = onWhatsAppShare,
+                    colors = ButtonDefaults.buttonColors(containerColor = TeaWhatsApp),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .height(48.dp)
+                        .testTag("dist_ledger_whatsapp_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("WhatsApp", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
 // --- Summary Banners ---
 
 @Composable
 private fun DistLedgerSummaryBanner(
+    openingBalance: Double = 0.0,
     totalNetSale: Double,
     totalRecovery: Double,
     totalClaims: Double,
@@ -1138,15 +1640,15 @@ private fun DistLedgerSummaryBanner(
             ) {
                 Column {
                     Text(
-                        text = "Net Market Due (Balance)",
+                        text = if (totalMarketDue < -0.01) "Advance / Credit Balance" else "Net Market Due (Balance)",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
                     )
                     Text(
-                        text = formatRs(totalMarketDue),
+                        text = formatRs(kotlin.math.abs(totalMarketDue)),
                         fontSize = 22.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = if (totalMarketDue > 0) TeaRed else TeaGreenDark
+                        color = if (totalMarketDue > 0.01) TeaRed else TeaGreenDark
                     )
                 }
                 Surface(
@@ -1154,7 +1656,7 @@ private fun DistLedgerSummaryBanner(
                     color = TeaGold.copy(alpha = 0.16f)
                 ) {
                     Text(
-                        text = "Isolated Ledger",
+                        text = if (openingBalance != 0.0) "Opening: ${formatRs(openingBalance)}" else "Isolated Ledger",
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = TeaGold,
@@ -1366,11 +1868,13 @@ private fun DistSaleCard(
 @Composable
 private fun DistRecoveryCard(
     tx: TransactionRecord,
+    onClick: () -> Unit = {},
     onDelete: () -> Unit
 ) {
     val amount = if (tx.paidAmount > 0) tx.paidAmount else tx.totalAmount
 
     Card(
+        onClick = onClick,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)),
         border = BorderStroke(0.8.dp, RecoveryAccentColor.copy(alpha = 0.22f)),
         shape = RoundedCornerShape(12.dp),
@@ -1452,9 +1956,11 @@ private fun DistRecoveryCard(
 @Composable
 private fun DistClaimCard(
     tx: TransactionRecord,
+    onClick: () -> Unit = {},
     onDelete: () -> Unit
 ) {
     Card(
+        onClick = onClick,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)),
         border = BorderStroke(0.8.dp, ClaimAccentColor.copy(alpha = 0.22f)),
         shape = RoundedCornerShape(12.dp),
@@ -1627,6 +2133,98 @@ private fun DistGiftSchemeCard(
 }
 
 @Composable
+private fun DistSpecialSchemeCard(
+    tx: TransactionRecord,
+    onClick: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Card(
+        onClick = onClick,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)),
+        border = BorderStroke(0.8.dp, SpecialSchemeAccentColor.copy(alpha = 0.25f)),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().testTag("dist_special_card_${tx.invoiceNo}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                color = SpecialSchemeAccentColor.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.LocalOffer,
+                        contentDescription = "Special Scheme",
+                        tint = SpecialSchemeAccentColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = tx.partyName.ifBlank { "Company T.O" },
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "#${tx.invoiceNo} • ${formatInvoiceDate(tx.date)}",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                )
+                if (tx.notes.isNotBlank()) {
+                    Text(
+                        text = tx.notes,
+                        fontSize = 11.5.sp,
+                        color = SpecialSchemeAccentColor,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (tx.totalAmount > 0.0) {
+                Text(
+                    text = formatRs(tx.totalAmount),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp,
+                    color = SpecialSchemeAccentColor
+                )
+            }
+            IconButton(
+                onClick = onClick,
+                modifier = Modifier.size(48.dp).testTag("dist_special_view_${tx.invoiceNo}")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Visibility,
+                    contentDescription = "View & Download PDF",
+                    tint = SpecialSchemeAccentColor,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.size(48.dp).testTag("dist_special_delete_${tx.invoiceNo}")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.DeleteOutline,
+                    contentDescription = "Delete Special Scheme",
+                    tint = TeaRed,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun DistLedgerEntryCard(
     row: DistLedgerRow,
     onClick: () -> Unit,
@@ -1720,7 +2318,7 @@ private fun DistLedgerEntryCard(
                 )
                 IconButton(
                     onClick = onDelete,
-                    modifier = Modifier.testTag("dist_entry_delete_${tx.invoiceNo}")
+                    modifier = Modifier.size(48.dp).testTag("dist_entry_delete_${tx.invoiceNo}")
                 ) {
                     Icon(
                         imageVector = Icons.Default.DeleteOutline,
@@ -1905,14 +2503,23 @@ private fun matchesPeriod(dateMillis: Long, filter: DistPeriodFilter): Boolean {
     }
 }
 
-private fun buildLedgerRows(transactions: List<TransactionRecord>): List<DistLedgerRow> {
+private fun buildLedgerRows(
+    transactions: List<TransactionRecord>,
+    openingBalance: Double = 0.0
+): List<DistLedgerRow> {
     val sortedAsc = transactions.sortedBy { it.date }
-    var running = 0.0
+    var running = openingBalance
     val rows = mutableListOf<DistLedgerRow>()
 
     for (tx in sortedAsc) {
-        val debit = if (tx.type == "SALE") tx.totalAmount else 0.0
+        val debit = when (tx.type) {
+            "SALE" -> tx.totalAmount
+            "PAYMENT_OUT" -> tx.paidAmount
+            else -> 0.0
+        }
         val credit = when (tx.type) {
+            "SALE" -> tx.paidAmount
+            "SALE_RETURN" -> (tx.totalAmount - tx.paidAmount).coerceAtLeast(0.0)
             "PAYMENT_IN", "RECOVERY" -> if (tx.paidAmount > 0) tx.paidAmount else tx.totalAmount
             "CLAIM" -> tx.totalAmount
             else -> 0.0

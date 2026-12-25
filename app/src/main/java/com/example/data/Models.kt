@@ -12,11 +12,14 @@ data class Party(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+const val DEFAULT_WAREHOUSE_NAME = "Main Warehouse"
+
 data class TeaItem(
     val id: String = "",
     val serialNo: Int = 0,
     val name: String = "",
     val category: String = "CTN", // Only: CTN, PKT, BDL, KGS
+    val warehouseName: String = DEFAULT_WAREHOUSE_NAME,
     // Separate weight (KGS) for each unit
     val ctnWeightKg: Double = 20.0,
     val pktWeightKg: Double = 1.0,

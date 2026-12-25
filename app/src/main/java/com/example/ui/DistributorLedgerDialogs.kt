@@ -7,12 +7,15 @@ import android.net.Uri
 import android.provider.ContactsContract
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -21,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,20 +33,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
-import com.example.data.DistributionProfile
-import com.example.data.DistributionProfileManager
+import com.example.data.DistributorCompanyManager
+import com.example.data.DistributorCompanyProfile
 import com.example.data.Party
 import com.example.data.TransactionItem
 import com.example.data.TransactionRecord
@@ -51,8 +57,11 @@ import com.example.ui.theme.TeaGreen
 import com.example.ui.theme.TeaGreenDark
 import com.example.ui.theme.TeaGreenPrimary
 import com.example.ui.theme.TeaRed
+import com.example.ui.theme.TeaWhatsApp
 import com.example.util.ReportPdfGenerator
+import com.example.util.WhatsAppShareHelper
 import com.example.util.formatInvoiceDate
+import com.example.util.formatNumberClean
 import com.example.util.formatRs
 import java.util.Locale
 import java.util.UUID
@@ -687,9 +696,10 @@ fun DistributorSaleViewDialog(
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     fun shareSaleDetails() {
-        val profile = DistributionProfileManager(context).getProfile()
+        val company = DistributorCompanyManager(context).getCompanyProfile()
         val sb = StringBuilder()
-        sb.append("*${profile.name}*\n")
+        sb.append("*Travel Khata*\n")
+        if (company.companyName.isNotBlank()) sb.append("*${company.companyName}*\n")
         sb.append("Distributor Sale Summary\n")
         sb.append("──────────────────\n")
         sb.append("Invoice #: ${tx.invoiceNo}\n")
@@ -881,6 +891,62 @@ fun DistributorSaleViewDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Button(
+                            onClick = {
+                                val company = DistributorCompanyManager(context).getCompanyProfile()
+                                val file = ReportPdfGenerator.generateDistributorLedgerPdf(
+                                    context = context,
+                                    companyProfile = company,
+                                    distributor = party,
+                                    transactions = listOf(tx)
+                                )
+                                val savedPath = ReportPdfGenerator.savePdfToDownloads(
+                                    context = context,
+                                    sourceFile = file,
+                                    displayFileName = "Dist_Sale_${tx.invoiceNo.ifBlank { "Entry" }}.pdf"
+                                )
+                                Toast.makeText(context, "PDF Saved: $savedPath", Toast.LENGTH_LONG).show()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = TeaGreenDark),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("dist_sale_view_pdf_button")
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = "Download PDF", modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("PDF", fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        Button(
+                            onClick = {
+                                val company = DistributorCompanyManager(context).getCompanyProfile()
+                                WhatsAppShareHelper.shareDistributorLedgerToWhatsApp(
+                                    context = context,
+                                    companyProfile = company,
+                                    distributor = party,
+                                    transactions = listOf(tx)
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = TeaWhatsApp),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .heightIn(min = 48.dp)
+                                .testTag("dist_sale_view_whatsapp_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "WhatsApp", tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("WhatsApp", fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         OutlinedButton(
                             onClick = { shareSaleDetails() },
                             shape = RoundedCornerShape(12.dp),
@@ -996,20 +1062,25 @@ private fun SaleDetailRow(
 }
 
 /**
- * Dialog to add a Distributor directly into the isolated Distributor Ledger DB,
+ * Dialog to add or edit a Distributor directly in the isolated Distributor Ledger DB,
  * attached to Android's zero-permission Mobile Contacts picker.
  */
 @Composable
 fun AddDistributorContactDialog(
+    editingParty: Party? = null,
     onDismiss: () -> Unit,
     onSaveDistributor: (Party, (Boolean) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
-    var name by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("") }
-    var address by remember { mutableStateOf("") }
-    var town by remember { mutableStateOf("") }
-    var openingBalanceText by remember { mutableStateOf("") }
+    var name by remember(editingParty) { mutableStateOf(editingParty?.name ?: "") }
+    var phone by remember(editingParty) { mutableStateOf(editingParty?.phone ?: "") }
+    var address by remember(editingParty) { mutableStateOf(editingParty?.address ?: "") }
+    var town by remember(editingParty) { mutableStateOf(editingParty?.town ?: "") }
+    var openingBalanceText by remember(editingParty) {
+        mutableStateOf(
+            editingParty?.openingBalance?.takeIf { it != 0.0 }?.let { formatKgClean(it) } ?: ""
+        )
+    }
     var contactMessage by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
@@ -1086,8 +1157,8 @@ fun AddDistributorContactDialog(
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
-                                        imageVector = Icons.Default.PersonAdd,
-                                        contentDescription = "Add Distributor",
+                                        imageVector = if (editingParty == null) Icons.Default.PersonAdd else Icons.Default.Edit,
+                                        contentDescription = if (editingParty == null) "Add Distributor" else "Edit Distributor",
                                         tint = Color.White,
                                         modifier = Modifier.size(21.dp)
                                     )
@@ -1095,7 +1166,7 @@ fun AddDistributorContactDialog(
                             }
                             Column {
                                 Text(
-                                    text = "Add Distributor",
+                                    text = if (editingParty == null) "Add Distributor" else "Edit Distributor",
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = Color.White
@@ -1205,7 +1276,7 @@ fun AddDistributorContactDialog(
 
                     OutlinedTextField(
                         value = openingBalanceText,
-                        onValueChange = { openingBalanceText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                        onValueChange = { openingBalanceText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == '-' } },
                         label = { Text("Opening Balance (Rs)") },
                         placeholder = { Text("0") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -1240,20 +1311,30 @@ fun AddDistributorContactDialog(
                                 }
                                 isSaving = true
                                 val bal = openingBalanceText.toDoubleOrNull() ?: 0.0
+                                val updatedCurr = if (editingParty != null) {
+                                    editingParty.currentBalance + (bal - editingParty.openingBalance)
+                                } else {
+                                    bal
+                                }
                                 val party = Party(
-                                    id = UUID.randomUUID().toString(),
+                                    id = editingParty?.id?.ifBlank { UUID.randomUUID().toString() } ?: UUID.randomUUID().toString(),
                                     name = name.trim(),
                                     phone = phone.trim(),
                                     address = address.trim(),
                                     town = town.trim(),
                                     partyType = "Distributor",
                                     openingBalance = bal,
-                                    currentBalance = bal
+                                    currentBalance = updatedCurr,
+                                    createdAt = editingParty?.createdAt ?: System.currentTimeMillis()
                                 )
                                 onSaveDistributor(party) { success ->
                                     isSaving = false
                                     if (success) {
-                                        Toast.makeText(context, "Distributor added: ${party.name}", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(
+                                            context,
+                                            if (editingParty == null) "Distributor added: ${party.name}" else "Distributor updated: ${party.name}",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                         onDismiss()
                                     } else {
                                         errorText = "Could not save distributor."
@@ -1273,7 +1354,10 @@ fun AddDistributorContactDialog(
                             } else {
                                 Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Save Distributor", fontWeight = FontWeight.Bold)
+                                Text(
+                                    if (editingParty == null) "Save Distributor" else "Update Distributor",
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
@@ -1643,7 +1727,7 @@ fun AddGiftSchemeDialog(
     var selectedParty by remember { mutableStateOf<Party?>(null) }
     var partyExpanded by remember { mutableStateOf(false) }
     var giftNameText by remember { mutableStateOf("") }
-    var cityText by remember(selectedParty) { mutableStateOf(selectedParty?.town ?: "") }
+    var cityText by remember { mutableStateOf("") }
     var qtyText by remember { mutableStateOf("1") }
     var notesText by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -1810,6 +1894,9 @@ fun AddGiftSchemeDialog(
                                     },
                                     onClick = {
                                         selectedParty = party
+                                        if (party.town.isNotBlank()) {
+                                            cityText = party.town
+                                        }
                                         partyExpanded = false
                                     }
                                 )
@@ -1991,12 +2078,13 @@ fun DistributorGiftSchemeViewDialog(
     val context = LocalContext.current
     val giftName = tx.items.firstOrNull()?.itemName.orEmpty().ifBlank { tx.notes.substringBefore("•").trim() }
     val qty = tx.items.sumOf { it.quantity.toInt() }.coerceAtLeast(1)
-    val profile = remember { DistributionProfileManager(context).getProfile() }
+    val company = remember { DistributorCompanyManager(context).getCompanyProfile() }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     fun shareGiftDetails() {
         val sb = StringBuilder()
-        sb.append("*${profile.name}*\n")
+        sb.append("*Travel Khata*\n")
+        if (company.companyName.isNotBlank()) sb.append("*${company.companyName}*\n")
         sb.append("Gift Scheme / Promotional Item\n")
         sb.append("──────────────────\n")
         sb.append("Reference #: ${tx.invoiceNo}\n")
@@ -2017,8 +2105,13 @@ fun DistributorGiftSchemeViewDialog(
     }
 
     fun downloadPdf() {
-        val file = ReportPdfGenerator.generatePartyLedgerPdf(context, profile, party, emptyList(), listOf(tx))
-        val savedPath = ReportPdfGenerator.savePdfToDownloads(context, file, "Gift_Scheme_${tx.invoiceNo}")
+        val file = ReportPdfGenerator.generateDistributorLedgerPdf(
+            context = context,
+            companyProfile = company,
+            distributor = party,
+            transactions = listOf(tx)
+        )
+        val savedPath = ReportPdfGenerator.savePdfToDownloads(context, file, "Gift_Scheme_${tx.invoiceNo}.pdf")
         Toast.makeText(context, "PDF saved to $savedPath", Toast.LENGTH_LONG).show()
         ReportPdfGenerator.openPdfPreview(context, file)
     }
@@ -2134,27 +2227,50 @@ fun DistributorGiftSchemeViewDialog(
                         OutlinedButton(
                             onClick = { shareGiftDetails() },
                             shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp),
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(0.9f)
                                 .heightIn(min = 48.dp)
                                 .testTag("gift_view_share_button")
                         ) {
-                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Share", fontWeight = FontWeight.Bold)
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Share", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                         Button(
                             onClick = { downloadPdf() },
                             colors = ButtonDefaults.buttonColors(containerColor = GiftAccentColor),
                             shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp),
                             modifier = Modifier
-                                .weight(1.2f)
+                                .weight(1.1f)
                                 .heightIn(min = 48.dp)
                                 .testTag("gift_view_pdf_button")
                         ) {
-                            Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Download PDF", fontWeight = FontWeight.Bold)
+                            Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("PDF", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        Button(
+                            onClick = {
+                                WhatsAppShareHelper.shareDistributorLedgerToWhatsApp(
+                                    context = context,
+                                    companyProfile = company,
+                                    distributor = party,
+                                    transactions = listOf(tx)
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = TeaWhatsApp),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp),
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .heightIn(min = 48.dp)
+                                .testTag("gift_view_whatsapp_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("WhatsApp", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
                         }
                     }
 
@@ -2515,12 +2631,13 @@ fun DistributorSpecialSchemeViewDialog(
 ) {
     val context = LocalContext.current
     val title = tx.notes.substringBefore("•").trim().ifBlank { "Special Scheme / T.O" }
-    val profile = remember { DistributionProfileManager(context).getProfile() }
+    val company = remember { DistributorCompanyManager(context).getCompanyProfile() }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     fun shareDetails() {
         val sb = StringBuilder()
-        sb.append("*${profile.name}*\n")
+        sb.append("*Travel Khata*\n")
+        if (company.companyName.isNotBlank()) sb.append("*${company.companyName}*\n")
         sb.append("Special Scheme / T.O Details\n")
         sb.append("──────────────────\n")
         sb.append("Reference #: ${tx.invoiceNo}\n")
@@ -2538,6 +2655,18 @@ fun DistributorSpecialSchemeViewDialog(
             putExtra(Intent.EXTRA_TEXT, sb.toString())
         }
         context.startActivity(Intent.createChooser(intent, "Share Special Scheme"))
+    }
+
+    fun downloadPdf() {
+        val file = ReportPdfGenerator.generateDistributorLedgerPdf(
+            context = context,
+            companyProfile = company,
+            distributor = party,
+            transactions = listOf(tx)
+        )
+        val savedPath = ReportPdfGenerator.savePdfToDownloads(context, file, "Special_Scheme_${tx.invoiceNo}.pdf")
+        Toast.makeText(context, "PDF saved to $savedPath", Toast.LENGTH_LONG).show()
+        ReportPdfGenerator.openPdfPreview(context, file)
     }
 
     Dialog(
@@ -2642,16 +2771,55 @@ fun DistributorSpecialSchemeViewDialog(
                         }
                     }
 
-                    OutlinedButton(
-                        onClick = { shareDetails() },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Share Details", fontWeight = FontWeight.Bold)
+                        OutlinedButton(
+                            onClick = { shareDetails() },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp),
+                            modifier = Modifier
+                                .weight(0.9f)
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Share", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        Button(
+                            onClick = { downloadPdf() },
+                            colors = ButtonDefaults.buttonColors(containerColor = SpecialSchemeAccentColor),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp),
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("PDF", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        Button(
+                            onClick = {
+                                WhatsAppShareHelper.shareDistributorLedgerToWhatsApp(
+                                    context = context,
+                                    companyProfile = company,
+                                    distributor = party,
+                                    transactions = listOf(tx)
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = TeaWhatsApp),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp),
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("WhatsApp", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+                        }
                     }
 
                     Row(
@@ -2712,8 +2880,8 @@ fun DistributorSpecialSchemeViewDialog(
 }
 
 /**
- * Distributor Profile dialog with Travel Khata branding, Add Distributor button,
- * Company Name, Address, City (Territory removed as requested), and Save.
+ * Separate Company Profile dialog exclusively for Distributor Ledger.
+ * Displays Travel Khata + Logo above the Company settings and supports saving/switching companies.
  */
 @Composable
 fun DistributorProfileDialog(
@@ -2721,18 +2889,40 @@ fun DistributorProfileDialog(
     totalRecovery: Double = 0.0,
     totalClaims: Double = 0.0,
     totalMarketDue: Double = 0.0,
-    distributorCount: Int = 0,
-    onRequestAddDistributor: () -> Unit = {},
-    onProfileUpdated: (DistributionProfile) -> Unit,
+    onProfileUpdated: (DistributorCompanyProfile) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val manager = remember(context) { DistributionProfileManager(context) }
-    val currentProfile = remember { manager.getProfile() }
+    val manager = remember(context) { DistributorCompanyManager(context) }
+    var currentCompany by remember { mutableStateOf(manager.getCompanyProfile()) }
 
-    var name by remember { mutableStateOf(currentProfile.name) }
-    var address by remember { mutableStateOf(currentProfile.address) }
-    var city by remember { mutableStateOf(currentProfile.city) }
+    var name by remember { mutableStateOf(currentCompany.companyName) }
+    var address by remember { mutableStateOf(currentCompany.address) }
+    var city by remember { mutableStateOf(currentCompany.city) }
+    var logoPath by remember { mutableStateOf(currentCompany.logoPath) }
+    val companyLogoBitmap = remember(logoPath) { DistributorCompanyManager.loadLogoBitmap(logoPath) }
+
+    val logoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val savedPath = manager.saveCompanyLogoFromUri(uri, name.trim())
+            if (savedPath != null) {
+                logoPath = savedPath
+                val updated = manager.saveCompanyProfile(
+                    companyName = name.trim(),
+                    address = address.trim(),
+                    city = city.trim(),
+                    logoPath = savedPath
+                )
+                currentCompany = updated
+                onProfileUpdated(updated)
+                Toast.makeText(context, "Company logo saved", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Could not load selected image", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -2753,7 +2943,7 @@ fun DistributorProfileDialog(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
             ) {
-                // Travel Khata Brand Header
+                // Travel Khata + Logo Brand Header
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2775,24 +2965,24 @@ fun DistributorProfileDialog(
                                 contentDescription = "Travel Khata Logo",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(46.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .border(1.5.dp, TeaGold, RoundedCornerShape(10.dp))
                             )
                             Column {
                                 Text(
-                                    text = "Distributor Profile",
+                                    text = "Travel Khata",
+                                    fontSize = 12.sp,
+                                    color = TeaGold,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    text = name.trim().ifBlank { currentCompany.companyName.ifBlank { "Distributor Company" } },
                                     fontSize = 17.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = Color.White,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "Travel Khata",
-                                    fontSize = 11.sp,
-                                    color = TeaGold,
-                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
@@ -2808,35 +2998,143 @@ fun DistributorProfileDialog(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    FilledTonalButton(
-                        onClick = onRequestAddDistributor,
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = TeaGreenPrimary,
-                            contentColor = Color.White
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("dist_profile_add_distributor_button")
-                    ) {
-                        Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(19.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
+
+                    if (currentCompany.savedCompanies.isNotEmpty()) {
                         Text(
-                            text = "Add Distributor ($distributorCount)",
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text = "Saved Companies (Tap to switch)",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                         )
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(currentCompany.savedCompanies) { comp ->
+                                val isSelected = comp.equals(currentCompany.companyName, ignoreCase = true)
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = {
+                                        val updated = manager.selectActiveCompany(comp)
+                                        currentCompany = updated
+                                        name = updated.companyName
+                                        address = updated.address
+                                        city = updated.city
+                                        logoPath = updated.logoPath
+                                        onProfileUpdated(updated)
+                                    },
+                                    label = { Text(comp, fontSize = 12.sp, maxLines = 1) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
+                        }
                     }
 
-                    HorizontalDivider()
+                    // Company Logo Picker Card
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = TeaGreenPrimary.copy(alpha = 0.06f),
+                        border = BorderStroke(1.dp, TeaGold.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .border(1.2.dp, TeaGold.copy(alpha = 0.6f), RoundedCornerShape(12.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (companyLogoBitmap != null) {
+                                    Image(
+                                        bitmap = companyLogoBitmap.asImageBitmap(),
+                                        contentDescription = "Company Logo",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Business,
+                                        contentDescription = "No Company Logo",
+                                        tint = TeaGreenPrimary.copy(alpha = 0.6f),
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Company Logo",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (companyLogoBitmap != null) "Shown with company name & PDF" else "Add company logo image",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f)
+                                )
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        logoPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("dist_company_upload_logo_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AddPhotoAlternate,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (companyLogoBitmap != null) "Change" else "Logo",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                if (companyLogoBitmap != null) {
+                                    TextButton(
+                                        onClick = {
+                                            val updated = manager.removeCompanyLogo(name.trim())
+                                            logoPath = ""
+                                            currentCompany = updated
+                                            onProfileUpdated(updated)
+                                            Toast.makeText(context, "Company logo removed", Toast.LENGTH_SHORT).show()
+                                        },
+                                        colors = ButtonDefaults.textButtonColors(contentColor = TeaRed),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("dist_company_remove_logo_button")
+                                    ) {
+                                        Text("Remove Logo", fontSize = 11.5.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
-                        label = { Text("Company Name") },
+                        label = { Text("Company Name *") },
+                        placeholder = { Text("e.g., Tapal Tea / Al-Noor Tea") },
                         leadingIcon = { Icon(Icons.Default.Business, contentDescription = null) },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
@@ -2847,7 +3145,7 @@ fun DistributorProfileDialog(
                     OutlinedTextField(
                         value = address,
                         onValueChange = { address = it },
-                        label = { Text("Address") },
+                        label = { Text("Company Address (Optional)") },
                         leadingIcon = { Icon(Icons.Default.LocationOn, contentDescription = null) },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
@@ -2856,12 +3154,36 @@ fun DistributorProfileDialog(
                     OutlinedTextField(
                         value = city,
                         onValueChange = { city = it },
-                        label = { Text("City") },
+                        label = { Text("City (Optional)") },
                         leadingIcon = { Icon(Icons.Default.LocationCity, contentDescription = null) },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    if (name.trim().isNotBlank() && currentCompany.savedCompanies.any { it.equals(name.trim(), ignoreCase = true) }) {
+                        TextButton(
+                            onClick = {
+                                val updated = manager.deleteSavedCompany(name.trim())
+                                currentCompany = updated
+                                name = updated.companyName
+                                address = updated.address
+                                city = updated.city
+                                logoPath = updated.logoPath
+                                onProfileUpdated(updated)
+                                Toast.makeText(context, "Saved company removed", Toast.LENGTH_SHORT).show()
+                            },
+                            colors = ButtonDefaults.textButtonColors(contentColor = TeaRed),
+                            modifier = Modifier
+                                .align(Alignment.End)
+                                .heightIn(min = 48.dp)
+                                .testTag("dist_company_delete_button")
+                        ) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Remove Saved Company")
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -2878,18 +3200,15 @@ fun DistributorProfileDialog(
                         }
                         Button(
                             onClick = {
-                                manager.removeLogo()
-                                val updated = DistributionProfile(
-                                    name = name.trim().ifBlank { "Travel Chai Distribution" },
+                                val updated = manager.saveCompanyProfile(
+                                    companyName = name.trim(),
                                     address = address.trim(),
                                     city = city.trim(),
-                                    mobile1 = currentProfile.mobile1,
-                                    mobile2 = currentProfile.mobile2,
-                                    logoPath = ""
+                                    logoPath = logoPath
                                 )
-                                manager.saveProfile(updated)
+                                currentCompany = updated
                                 onProfileUpdated(updated)
-                                Toast.makeText(context, "Distributor profile saved", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Company saved for Distributor Ledger", Toast.LENGTH_SHORT).show()
                                 onDismiss()
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = TeaGreenPrimary),
@@ -2901,7 +3220,7 @@ fun DistributorProfileDialog(
                         ) {
                             Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Save Profile", fontWeight = FontWeight.Bold)
+                            Text("Save Company", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -2928,6 +3247,369 @@ private fun DistStatBox(label: String, value: String, color: Color, modifier: Mo
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+/**
+ * Executive in-app Statement View Dialog for Distributor Ledger with direct
+ * Open PDF Viewer, Download PDF, Print, and WhatsApp Send actions.
+ */
+@Composable
+fun DistributorLedgerViewDialog(
+    companyProfile: DistributorCompanyProfile,
+    distributor: Party?,
+    transactions: List<TransactionRecord>,
+    openingBalance: Double,
+    periodLabel: String,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val companyLogoBitmap = remember(companyProfile.logoPath) {
+        DistributorCompanyManager.loadLogoBitmap(companyProfile.logoPath)
+    }
+
+    val sortedAsc = remember(transactions) { transactions.sortedBy { it.date } }
+    data class StatementLine(
+        val index: Int,
+        val dateText: String,
+        val refNo: String,
+        val partyName: String,
+        val typeLabel: String,
+        val debit: Double,
+        val credit: Double,
+        val balance: Double
+    )
+
+    val statementLines = remember(sortedAsc, openingBalance) {
+        var running = openingBalance
+        sortedAsc.mapIndexed { idx, tx ->
+            val debit = when (tx.type) {
+                "SALE" -> tx.totalAmount
+                "PAYMENT_OUT" -> tx.paidAmount
+                else -> 0.0
+            }
+            val credit = when (tx.type) {
+                "SALE" -> tx.paidAmount
+                "SALE_RETURN" -> (tx.totalAmount - tx.paidAmount).coerceAtLeast(0.0)
+                "PAYMENT_IN", "RECOVERY" -> if (tx.paidAmount > 0.0) tx.paidAmount else tx.totalAmount
+                "CLAIM" -> tx.totalAmount
+                else -> 0.0
+            }
+            running += (debit - credit)
+            val label = when (tx.type) {
+                "SALE" -> "Sale"
+                "PAYMENT_IN", "RECOVERY" -> "Recovery"
+                "CLAIM" -> "Claim"
+                "GIFT_SCHEME" -> "Gift"
+                "SPECIAL_SCHEME" -> "T.O"
+                "SALE_RETURN" -> "Return"
+                else -> tx.type
+            }
+            StatementLine(
+                index = idx + 1,
+                dateText = formatInvoiceDate(tx.date),
+                refNo = tx.invoiceNo.ifBlank { "-" },
+                partyName = tx.partyName.ifBlank { "Distributor" },
+                typeLabel = label,
+                debit = debit,
+                credit = credit,
+                balance = running
+            )
+        }
+    }
+
+    val totalSale = sortedAsc.filter { it.type == "SALE" }.sumOf { it.totalAmount }
+    val totalRecovery = sortedAsc.filter { it.type == "PAYMENT_IN" || it.type == "RECOVERY" }
+        .sumOf { if (it.paidAmount > 0.0) it.paidAmount else it.totalAmount } +
+        sortedAsc.filter { it.type == "SALE" }.sumOf { it.paidAmount }
+    val totalClaims = sortedAsc.filter { it.type == "CLAIM" }.sumOf { it.totalAmount }
+    val netBalance = statementLines.lastOrNull()?.balance ?: openingBalance
+
+    fun buildPdf() = ReportPdfGenerator.generateDistributorLedgerPdf(
+        context = context,
+        companyProfile = companyProfile,
+        distributor = distributor,
+        transactions = transactions,
+        periodLabel = periodLabel,
+        openingBalanceOverride = openingBalance
+    )
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 8.dp,
+            border = BorderStroke(1.2.dp, TeaGold.copy(alpha = 0.65f)),
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .fillMaxHeight(0.90f)
+                .widthIn(max = 600.dp)
+                .testTag("dist_ledger_view_dialog")
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Brand + Company Header
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Brush.horizontalGradient(listOf(TeaGreenDark, TeaGreenPrimary)))
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.bg_bill_logo),
+                                contentDescription = "Travel Khata Logo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(1.4.dp, TeaGold, RoundedCornerShape(10.dp))
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Travel Khata",
+                                    fontSize = 12.sp,
+                                    color = TeaGold,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (companyLogoBitmap != null) {
+                                        Image(
+                                            bitmap = companyLogoBitmap.asImageBitmap(),
+                                            contentDescription = "Company Logo",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(Color.White)
+                                        )
+                                    }
+                                    Text(
+                                        text = companyProfile.companyName.ifBlank { "Distributor Ledger" },
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = "${distributor?.name ?: "All Distributors"} • $periodLabel",
+                                    fontSize = 11.sp,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                        }
+                    }
+                }
+
+                // KPI Strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(TeaGreenPrimary.copy(alpha = 0.08f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    DistStatBox("Sale", formatRs(totalSale), TeaGreenDark, Modifier.weight(1f))
+                    DistStatBox("Recovery", formatRs(totalRecovery), Color(0xFF15803D), Modifier.weight(1f))
+                    DistStatBox("Claims", formatRs(totalClaims), ClaimAccentColor, Modifier.weight(0.95f))
+                    DistStatBox(
+                        if (netBalance < -0.01) "Credit" else "Net Due",
+                        formatRs(kotlin.math.abs(netBalance)),
+                        if (netBalance > 0.01) TeaRed else TeaGreenDark,
+                        Modifier.weight(1f)
+                    )
+                }
+
+                // Scrollable Statement Table
+                val tableHScroll = rememberScrollState()
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
+                ) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(tableHScroll)
+                                .background(TeaGreenDark)
+                                .padding(vertical = 8.dp, horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("#", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(28.dp))
+                            Text("Date", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(84.dp))
+                            Text("Ref #", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(72.dp))
+                            Text("Distributor", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(116.dp))
+                            Text("Type", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(66.dp))
+                            Text("Debit", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End, modifier = Modifier.width(82.dp))
+                            Text("Credit", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End, modifier = Modifier.width(82.dp))
+                            Text("Balance", color = TeaGold, fontSize = 11.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End, modifier = Modifier.width(88.dp))
+                        }
+                    }
+
+                    if (statementLines.isEmpty()) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 28.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "No entries recorded for this distributor/period.",
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    } else {
+                        items(statementLines, key = { it.index }) { line ->
+                            val rowBg = if (line.index % 2 == 0) Color(0xFFF6FAF7) else Color.White
+                            Row(
+                                modifier = Modifier
+                                    .horizontalScroll(tableHScroll)
+                                    .background(rowBg)
+                                    .border(0.4.dp, Color(0xFFE2E8F0))
+                                    .padding(vertical = 7.dp, horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("${line.index}", fontSize = 11.sp, modifier = Modifier.width(28.dp))
+                                Text(line.dateText, fontSize = 11.sp, modifier = Modifier.width(84.dp), maxLines = 1)
+                                Text(line.refNo, fontSize = 11.sp, modifier = Modifier.width(72.dp), maxLines = 1)
+                                Text(line.partyName, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(116.dp))
+                                Text(line.typeLabel, fontSize = 11.sp, modifier = Modifier.width(66.dp), maxLines = 1)
+                                Text(
+                                    if (line.debit > 0) formatRs(line.debit) else "-",
+                                    fontSize = 11.sp,
+                                    color = TeaGreenDark,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.width(82.dp)
+                                )
+                                Text(
+                                    if (line.credit > 0) formatRs(line.credit) else "-",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF15803D),
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.width(82.dp)
+                                )
+                                Text(
+                                    formatRs(line.balance),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (line.balance > 0) TeaRed else TeaGreenDark,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.width(88.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Bottom Action Strip: Open PDF | Download PDF | WhatsApp | Print
+                Surface(tonalElevation = 3.dp, color = MaterialTheme.colorScheme.surface) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val file = buildPdf()
+                                ReportPdfGenerator.openPdfPreview(context, file)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("dist_view_dialog_open_pdf_button")
+                        ) {
+                            Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Open PDF", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        Button(
+                            onClick = {
+                                val file = buildPdf()
+                                val saved = ReportPdfGenerator.savePdfToDownloads(
+                                    context,
+                                    file,
+                                    "Distributor_Ledger_${(distributor?.name ?: "All").replace(Regex("[^a-zA-Z0-9_-]"), "_")}.pdf"
+                                )
+                                Toast.makeText(context, "PDF Saved: $saved", Toast.LENGTH_LONG).show()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = TeaGreenDark),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .height(48.dp)
+                                .testTag("dist_view_dialog_download_pdf_button")
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Download", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        Button(
+                            onClick = {
+                                WhatsAppShareHelper.shareDistributorLedgerToWhatsApp(
+                                    context = context,
+                                    companyProfile = companyProfile,
+                                    distributor = distributor,
+                                    transactions = transactions,
+                                    periodLabel = periodLabel,
+                                    openingBalanceOverride = openingBalance
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = TeaWhatsApp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier
+                                .weight(1.15f)
+                                .height(48.dp)
+                                .testTag("dist_view_dialog_whatsapp_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("WhatsApp", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+                        }
+                        IconButton(
+                            onClick = {
+                                val file = buildPdf()
+                                ReportPdfGenerator.printPdfFile(context, file, "Distributor_Ledger")
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Default.Print, contentDescription = "Print Ledger", tint = TeaGreenPrimary)
+                        }
+                    }
+                }
+            }
         }
     }
 }

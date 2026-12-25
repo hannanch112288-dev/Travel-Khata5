@@ -7,7 +7,10 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.example.data.DistributionProfile
+import com.example.data.DistributionSummaryData
+import com.example.data.DistributorCompanyProfile
 import com.example.data.Party
+import com.example.data.ProfitAndLossReport
 import com.example.data.TransactionRecord
 import java.io.File
 
@@ -79,12 +82,14 @@ object WhatsAppShareHelper {
     fun buildPartyLedgerCaption(
         profile: DistributionProfile,
         party: Party?,
-        partyTransactions: List<TransactionRecord>
+        partyTransactions: List<TransactionRecord>,
+        periodLabel: String = "All Time"
     ): String {
         return buildString {
-            append("*${profile.name.ifBlank { "Travel Khata" }} - PARTY LEDGER*\n")
+            append("*${profile.name.ifBlank { "Travel Khata" }} - SHOPS LEDGER*\n")
+            append("Period: $periodLabel\n")
             if (party != null) {
-                append("Party: *${party.name}*\n")
+                append("Shop: *${party.name}*\n")
                 if (party.phone.isNotBlank()) append("Mobile: ${party.phone}\n")
                 if (party.town.isNotBlank()) append("Town: ${party.town}\n")
                 val sales = partyTransactions.filter { it.type == "SALE" }.sumOf { it.totalAmount }
@@ -98,7 +103,7 @@ object WhatsAppShareHelper {
                 append("Total Recovery: ${formatRs(recovered)}\n")
                 append("*Current Balance: ${formatRs(party.currentBalance)}*\n")
             } else {
-                append("Complete Parties Ledger Summary\n")
+                append("Complete Shops Ledger Summary\n")
             }
             append("Total Entries: ${partyTransactions.size}")
         }
@@ -131,20 +136,24 @@ object WhatsAppShareHelper {
         profile: DistributionProfile,
         party: Party?,
         allParties: List<Party>,
-        transactions: List<TransactionRecord>
+        transactions: List<TransactionRecord>,
+        periodLabel: String = "All Time",
+        openingBalanceOverride: Double? = null
     ) {
         val pdfFile = ReportPdfGenerator.generatePartyLedgerPdf(
             context = context,
             profile = profile,
             party = party,
             allParties = allParties,
-            transactions = transactions
+            transactions = transactions,
+            periodLabel = periodLabel,
+            openingBalanceOverride = openingBalanceOverride
         )
-        val caption = buildPartyLedgerCaption(profile, party, transactions)
+        val caption = buildPartyLedgerCaption(profile, party, transactions, periodLabel)
         val subject = if (party != null) {
-            "Party Ledger - ${party.name}"
+            "Shops Ledger - ${party.name}"
         } else {
-            "Parties Ledger - ${profile.name}"
+            "All Shops Ledger - ${profile.name}"
         }
         sharePdfToWhatsApp(
             context = context,
@@ -152,6 +161,126 @@ object WhatsAppShareHelper {
             caption = caption,
             subject = subject,
             phoneNumber = party?.phone ?: ""
+        )
+    }
+
+    fun shareDistributorLedgerToWhatsApp(
+        context: Context,
+        companyProfile: DistributorCompanyProfile,
+        distributor: Party?,
+        transactions: List<TransactionRecord>,
+        periodLabel: String = "All Time",
+        openingBalanceOverride: Double? = null
+    ) {
+        val pdfFile = ReportPdfGenerator.generateDistributorLedgerPdf(
+            context = context,
+            companyProfile = companyProfile,
+            distributor = distributor,
+            transactions = transactions,
+            periodLabel = periodLabel,
+            openingBalanceOverride = openingBalanceOverride
+        )
+        val totalSale = transactions.filter { it.type == "SALE" }.sumOf { it.totalAmount }
+        val totalRecovery = transactions.filter { it.type == "PAYMENT_IN" || it.type == "RECOVERY" }
+            .sumOf { if (it.paidAmount > 0) it.paidAmount else it.totalAmount } +
+            transactions.filter { it.type == "SALE" }.sumOf { it.paidAmount }
+        val totalClaims = transactions.filter { it.type == "CLAIM" }.sumOf { it.totalAmount }
+        val opening = openingBalanceOverride ?: (distributor?.openingBalance ?: 0.0)
+        val netDue = opening + totalSale - totalRecovery - totalClaims
+
+        val caption = buildString {
+            append("*Travel Khata*\n")
+            if (companyProfile.companyName.isNotBlank()) {
+                append("*${companyProfile.companyName}*\n")
+            }
+            append("Distributor: *${distributor?.name ?: "All Distributors"}*\n")
+            if (distributor?.phone?.isNotBlank() == true) append("Phone: ${distributor.phone}\n")
+            append("Period: $periodLabel\n")
+            append("--------------------------------\n")
+            append("Total Sale: ${formatRs(totalSale)}\n")
+            append("Recovery: ${formatRs(totalRecovery)}\n")
+            if (totalClaims > 0.0) append("Claims: ${formatRs(totalClaims)}\n")
+            append("*Net Balance: ${formatRs(netDue)}*\n")
+            append("Entries: ${transactions.size}")
+        }
+        val subject = "Distributor Ledger - ${distributor?.name ?: companyProfile.companyName.ifBlank { "Travel Khata" }}"
+        sharePdfToWhatsApp(
+            context = context,
+            pdfFile = pdfFile,
+            caption = caption,
+            subject = subject,
+            phoneNumber = distributor?.phone ?: ""
+        )
+    }
+
+    fun shareDailyDistributionToWhatsApp(
+        context: Context,
+        profile: DistributionProfile,
+        distData: DistributionSummaryData
+    ) {
+        val pdfFile = ReportPdfGenerator.generateDailyDistributionPdf(context, profile, distData)
+        val caption = buildString {
+            append("*${profile.name.ifBlank { "Travel Khata" }} - DAILY DISTRIBUTION SUMMARY*\n")
+            append("Date: *${distData.dateLabel}*\n")
+            append("--------------------------------\n")
+            append("Total CTN: *${distData.totalCtns} CTN*\n")
+            append("Total PKT: *${distData.totalPkts} PKT*\n")
+            if (distData.totalBdls > 0) append("Total BDL: *${distData.totalBdls} BDL*\n")
+            append("Total KGS: *${formatNumberClean(distData.totalKgs)} KG*\n")
+            append("Shops / Drops: ${distData.dropCount}\n")
+            append("--------------------------------\n")
+            append("Delivered Sales: ${formatRs(distData.totalRevenue)}\n")
+            append("Recovery / Wasool: ${formatRs(distData.totalReceived)}\n")
+            append("Balance Due: ${formatRs(distData.totalBalance)}")
+            if (distData.itemBreakdowns.isNotEmpty()) {
+                append("\n--------------------------------\n")
+                distData.itemBreakdowns.take(5).forEach { item ->
+                    append("• ${item.itemName}: ${item.ctns}C ${item.pkts}P (${formatNumberClean(item.kgs)} KG)\n")
+                }
+                if (distData.itemBreakdowns.size > 5) {
+                    append("+${distData.itemBreakdowns.size - 5} more items (see attached PDF)")
+                }
+            }
+        }
+        sharePdfToWhatsApp(
+            context = context,
+            pdfFile = pdfFile,
+            caption = caption.trimEnd(),
+            subject = "Daily Distribution Summary - ${distData.dateLabel}"
+        )
+    }
+
+    fun shareProfitAndLossToWhatsApp(
+        context: Context,
+        profile: DistributionProfile,
+        pnl: ProfitAndLossReport
+    ) {
+        val pdfFile = ReportPdfGenerator.generateProfitAndLossPdf(context, profile, pnl)
+        val isProfitable = pnl.netProfit >= 0.0
+        val netLabel = if (isProfitable) "NET PROFIT (NAFA)" else "NET LOSS (NUQSAN)"
+        val caption = buildString {
+            append("*${profile.name.ifBlank { "Travel Khata" }} - PROFIT & LOSS STATEMENT*\n")
+            append("Period: *${pnl.periodLabel}*\n")
+            append("--------------------------------\n")
+            append("Total Profit: ${formatRs(pnl.totalProfit)}\n")
+            append("Total Loss: ${formatRs(pnl.totalLoss)}\n")
+            append("*$netLabel: ${formatRs(kotlin.math.abs(pnl.netProfit))}*")
+            if (pnl.productBreakdowns.isNotEmpty()) {
+                append("\n--------------------------------\n")
+                pnl.productBreakdowns.take(5).forEach { row ->
+                    val status = if (row.grossProfit >= 0.0) "+${formatRs(row.grossProfit)}" else "-${formatRs(-row.grossProfit)}"
+                    append("• ${row.itemName}: $status\n")
+                }
+                if (pnl.productBreakdowns.size > 5) {
+                    append("+${pnl.productBreakdowns.size - 5} more items (see attached PDF)")
+                }
+            }
+        }
+        sharePdfToWhatsApp(
+            context = context,
+            pdfFile = pdfFile,
+            caption = caption.trimEnd(),
+            subject = "Profit & Loss Statement - ${pnl.periodLabel}"
         )
     }
 

@@ -2,6 +2,21 @@ package com.example.ui
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -22,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -31,7 +48,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.DEFAULT_WAREHOUSE_NAME
 import com.example.data.DistributionProfileManager
+import com.example.data.StockSyncState
+import com.example.data.StockSyncStatus
 import com.example.data.TeaItem
 import com.example.ui.theme.TeaGold
 import com.example.ui.theme.TeaGreen
@@ -68,6 +88,12 @@ private fun itemValuation(item: TeaItem): Double = when {
 @Composable
 fun StockScreen(
     items: List<TeaItem>,
+    warehouses: List<String> = listOf(DEFAULT_WAREHOUSE_NAME),
+    stockSyncState: StockSyncState = StockSyncState(),
+    onAddWarehouse: (String, (String) -> Unit) -> Unit = { _, cb -> cb("") },
+    onDeleteWarehouse: (String) -> Unit = {},
+    onTransferStock: (String, String, Int, Int, Int, Double, (Boolean) -> Unit) -> Unit = { _, _, _, _, _, _, cb -> cb(true) },
+    onSyncAllStock: (() -> Unit)? = null,
     onSaveItem: (TeaItem, (Boolean) -> Unit) -> Unit,
     onAdjustStock: (String, Int, Int, Int, Double, String, (Boolean) -> Unit) -> Unit = { _, _, _, _, _, _, cb -> cb(true) },
     onDeleteItem: (String) -> Unit,
@@ -83,22 +109,39 @@ fun StockScreen(
     var adjustingItem by remember { mutableStateOf<Pair<TeaItem, Boolean>?>(null) }
     var showCalcDialog by remember { mutableStateOf(false) }
     var itemToDelete by remember { mutableStateOf<TeaItem?>(null) }
+    var showAddWarehouseDialog by remember { mutableStateOf(false) }
+    var showTransferDialog by remember { mutableStateOf(false) }
+    var transferSourceItem by remember { mutableStateOf<TeaItem?>(null) }
 
     var searchQuery by remember { mutableStateOf("") }
+    var selectedWarehouse by remember { mutableStateOf<String?>(null) }
     var selectedCategoryFilter by remember { mutableStateOf("ALL") }
     var isTableView by remember { mutableStateOf(false) }
 
+    val warehouseSummaries = remember(warehouses, items) {
+        buildWarehouseSummaries(warehouses, items)
+    }
+
+    // Scope stock totals and item list to selected warehouse (or all warehouses)
+    val warehouseScopedItems = remember(items, selectedWarehouse) {
+        if (selectedWarehouse == null) items
+        else items.filter {
+            it.warehouseName.trim().ifBlank { DEFAULT_WAREHOUSE_NAME }
+                .equals(selectedWarehouse, ignoreCase = true)
+        }
+    }
+
     // Ensure items always display strictly sorted by S. No (1, 2, 3...)
-    val sortedItems = remember(items) {
-        items.sortedWith(
+    val sortedItems = remember(warehouseScopedItems) {
+        warehouseScopedItems.sortedWith(
             compareBy<TeaItem> { if (it.serialNo > 0) 0 else 1 }
                 .thenBy { it.serialNo }
                 .thenBy { it.name.lowercase() }
         )
     }
 
-    val nextSerialNo = remember(sortedItems) {
-        (sortedItems.maxOfOrNull { it.serialNo } ?: 0) + 1
+    val nextSerialNo = remember(items) {
+        (items.maxOfOrNull { it.serialNo } ?: 0) + 1
     }
 
     val lowStockCount = remember(sortedItems) {
@@ -116,20 +159,51 @@ fun StockScreen(
             val matchesQuery = q.isBlank() ||
                 item.serialNo.toString().contains(q) ||
                 item.name.contains(q, ignoreCase = true) ||
+                item.warehouseName.contains(q, ignoreCase = true) ||
                 item.category.contains(q, ignoreCase = true)
 
             matchesCategory && matchesQuery
         }
     }
 
-    val totalCtns = remember(sortedItems) { sortedItems.sumOf { it.stockCtns } }
-    val totalPkts = remember(sortedItems) { sortedItems.sumOf { it.stockPkts } }
-    val totalBdls = remember(sortedItems) { sortedItems.sumOf { it.stockBdls } }
-    val totalCtnKgs = remember(sortedItems) { sortedItems.sumOf { ctnKgsOf(it) } }
-    val totalPktKgs = remember(sortedItems) { sortedItems.sumOf { pktKgsOf(it) } }
-    val totalBdlKgs = remember(sortedItems) { sortedItems.sumOf { bdlKgsOf(it) } }
-    val totalKgs = remember(sortedItems) { sortedItems.sumOf { it.stockKgs } }
-    val totalValuation = remember(sortedItems) { sortedItems.sumOf { itemValuation(it) } }
+    val stockTotals = remember(sortedItems) {
+        var ctns = 0
+        var pkts = 0
+        var bdls = 0
+        var ctnKgs = 0.0
+        var pktKgs = 0.0
+        var bdlKgs = 0.0
+        var kgs = 0.0
+        var valuation = 0.0
+        for (it in sortedItems) {
+            ctns += it.stockCtns
+            pkts += it.stockPkts
+            bdls += it.stockBdls
+            ctnKgs += ctnKgsOf(it)
+            pktKgs += pktKgsOf(it)
+            bdlKgs += bdlKgsOf(it)
+            kgs += it.stockKgs
+            valuation += itemValuation(it)
+        }
+        object {
+            val totalCtns = ctns
+            val totalPkts = pkts
+            val totalBdls = bdls
+            val totalCtnKgs = ctnKgs
+            val totalPktKgs = pktKgs
+            val totalBdlKgs = bdlKgs
+            val totalKgs = kgs
+            val totalValuation = valuation
+        }
+    }
+    val totalCtns = stockTotals.totalCtns
+    val totalPkts = stockTotals.totalPkts
+    val totalBdls = stockTotals.totalBdls
+    val totalCtnKgs = stockTotals.totalCtnKgs
+    val totalPktKgs = stockTotals.totalPktKgs
+    val totalBdlKgs = stockTotals.totalBdlKgs
+    val totalKgs = stockTotals.totalKgs
+    val totalValuation = stockTotals.totalValuation
 
     fun openStockPdfPreview() {
         val profile = DistributionProfileManager(context).getProfile()
@@ -167,18 +241,53 @@ fun StockScreen(
                 title = {
                     Column {
                         Text(
-                            "Warehouse",
+                            text = selectedWarehouse ?: "Warehouse",
                             fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp
+                            fontSize = 18.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            "S. No Wise • CTN • PKT • BDL • KGS",
+                            text = when (stockSyncState.status) {
+                                StockSyncStatus.LIVE -> "Live • ${stockSyncState.scopeLabel}"
+                                StockSyncStatus.SYNCING -> "Syncing warehouses..."
+                                StockSyncStatus.ERROR -> "Offline • Saved locally"
+                                StockSyncStatus.OFFLINE -> "${warehouseSummaries.size} warehouses • CTN • PKT • KGS"
+                            },
                             fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f)
+                            color = when (stockSyncState.status) {
+                                StockSyncStatus.LIVE -> TeaGreenPrimary
+                                StockSyncStatus.SYNCING -> Color(0xFFD97706)
+                                StockSyncStatus.ERROR -> TeaRed
+                                StockSyncStatus.OFFLINE -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f)
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
                 actions = {
+                    if (onSyncAllStock != null) {
+                        IconButton(
+                            onClick = onSyncAllStock,
+                            enabled = stockSyncState.status != StockSyncStatus.SYNCING,
+                            modifier = Modifier.testTag("warehouse_sync_button")
+                        ) {
+                            Icon(
+                                imageVector = when (stockSyncState.status) {
+                                    StockSyncStatus.LIVE -> Icons.Default.CloudDone
+                                    StockSyncStatus.SYNCING -> Icons.Default.Sync
+                                    else -> Icons.Default.CloudUpload
+                                },
+                                contentDescription = "Sync Stock",
+                                tint = when (stockSyncState.status) {
+                                    StockSyncStatus.LIVE -> TeaGreenPrimary
+                                    StockSyncStatus.SYNCING -> Color(0xFFD97706)
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = { isTableView = !isTableView },
                         modifier = Modifier.testTag("warehouse_view_toggle_button")
@@ -235,6 +344,21 @@ fun StockScreen(
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 92.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // 0. Real-Time Multi-Warehouse Inventory Tracker (CTN / PKT / KGS across warehouses)
+            item(key = "multi_warehouse_tracker") {
+                MultiWarehouseTrackerCard(
+                    summaries = warehouseSummaries,
+                    selectedWarehouse = selectedWarehouse,
+                    stockSyncState = stockSyncState,
+                    onSelectWarehouse = { wh -> selectedWarehouse = wh },
+                    onAddWarehouseClick = { showAddWarehouseDialog = true },
+                    onTransferClick = {
+                        transferSourceItem = sortedItems.firstOrNull()
+                        showTransferDialog = true
+                    }
+                )
+            }
+
             // 1. Hero Warehouse Dashboard Card
             item(key = "hero_dashboard") {
                 WarehouseHeroDashboardCard(
@@ -257,6 +381,20 @@ fun StockScreen(
                     onSavePdf = { downloadStockPdf() },
                     onFilterLowStock = {
                         selectedCategoryFilter = if (selectedCategoryFilter == "LOW_STOCK") "ALL" else "LOW_STOCK"
+                    }
+                )
+            }
+
+            // 1.5 Real-time Quick Stock Inventory Widget (CTN / PKT / KGS levels)
+            item(key = "quick_stock_inventory_widget") {
+                QuickStockInventoryWidget(
+                    items = sortedItems,
+                    selectedFilter = selectedCategoryFilter,
+                    onFilterUnit = { unit ->
+                        selectedCategoryFilter = if (selectedCategoryFilter == unit) "ALL" else unit
+                    },
+                    onQuickInward = { item ->
+                        adjustingItem = Pair(item, true)
                     }
                 )
             }
@@ -433,6 +571,10 @@ fun StockScreen(
                         item = item,
                         onInward = { adjustingItem = Pair(item, true) },
                         onOutward = { adjustingItem = Pair(item, false) },
+                        onTransfer = {
+                            transferSourceItem = item
+                            showTransferDialog = true
+                        },
                         onEdit = {
                             editingItem = item
                             showAddEditDialog = true
@@ -448,10 +590,45 @@ fun StockScreen(
         AddEditWarehouseItemDialog(
             item = editingItem,
             nextSerialNo = nextSerialNo,
+            warehouses = warehouses,
+            defaultWarehouse = selectedWarehouse ?: DEFAULT_WAREHOUSE_NAME,
             onDismiss = { showAddEditDialog = false },
             onSave = { teaItem ->
                 onSaveItem(teaItem) { success ->
                     if (success) showAddEditDialog = false
+                }
+            }
+        )
+    }
+
+    if (showAddWarehouseDialog) {
+        AddWarehouseDialog(
+            existingWarehouses = warehouseSummaries.map { it.name },
+            onDismiss = { showAddWarehouseDialog = false },
+            onAdd = { newWh ->
+                onAddWarehouse(newWh) { addedName ->
+                    if (addedName.isNotBlank()) selectedWarehouse = addedName
+                }
+                showAddWarehouseDialog = false
+            }
+        )
+    }
+
+    if (showTransferDialog) {
+        TransferStockDialog(
+            items = items,
+            warehouses = warehouseSummaries.map { it.name },
+            preselectedItem = transferSourceItem,
+            onDismiss = {
+                showTransferDialog = false
+                transferSourceItem = null
+            },
+            onConfirmTransfer = { sourceItemId, targetWarehouse, ctns, pkts, bdls, kgs ->
+                onTransferStock(sourceItemId, targetWarehouse, ctns, pkts, bdls, kgs) { success ->
+                    if (success) {
+                        showTransferDialog = false
+                        transferSourceItem = null
+                    }
                 }
             }
         )
@@ -733,6 +910,582 @@ private fun WarehouseHeroDashboardCard(
 }
 
 @Composable
+private fun QuickStockInventoryWidget(
+    items: List<TeaItem>,
+    selectedFilter: String,
+    onFilterUnit: (String) -> Unit,
+    onQuickInward: (TeaItem) -> Unit
+) {
+    // Smooth entrance choreography
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        entered = true
+    }
+
+    val widgetStats = remember(items) {
+        var ctns = 0
+        var pkts = 0
+        var ctnKgs = 0.0
+        var pktKgs = 0.0
+        var bdlKgs = 0.0
+        var kgs = 0.0
+        var healthy = 0
+        var low = 0
+        var out = 0
+        for (it in items) {
+            ctns += it.stockCtns
+            pkts += it.stockPkts
+            ctnKgs += ctnKgsOf(it)
+            pktKgs += pktKgsOf(it)
+            bdlKgs += bdlKgsOf(it)
+            kgs += it.stockKgs
+            if (it.stockCtns > it.minStockAlert) healthy++
+            else if (it.stockCtns in 1..it.minStockAlert) low++
+            if (it.stockCtns <= 0 && it.stockPkts <= 0 && it.stockKgs <= 0.0) out++
+        }
+        object {
+            val totalCtns = ctns
+            val totalPkts = pkts
+            val totalCtnKgs = ctnKgs
+            val totalPktKgs = pktKgs
+            val totalBdlKgs = bdlKgs
+            val totalKgs = kgs
+            val healthyCount = healthy
+            val lowCount = low
+            val outCount = out
+        }
+    }
+    val totalCtns = widgetStats.totalCtns
+    val totalPkts = widgetStats.totalPkts
+    val totalCtnKgs = widgetStats.totalCtnKgs
+    val totalPktKgs = widgetStats.totalPktKgs
+    val totalBdlKgs = widgetStats.totalBdlKgs
+    val totalKgs = widgetStats.totalKgs
+
+    // Smooth rolling counters for real-time updates
+    val animatedTotalCtns by animateIntAsState(
+        targetValue = totalCtns,
+        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+        label = "anim_total_ctns"
+    )
+    val animatedTotalPkts by animateIntAsState(
+        targetValue = totalPkts,
+        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+        label = "anim_total_pkts"
+    )
+    val animatedTotalKgs by animateFloatAsState(
+        targetValue = totalKgs.toFloat(),
+        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+        label = "anim_total_kgs"
+    )
+
+    val healthyCount = widgetStats.healthyCount
+    val lowCount = widgetStats.lowCount
+    val outCount = widgetStats.outCount
+
+    val ctnItemsCount = remember(items) { items.count { it.stockCtns > 0 } }
+    val pktItemsCount = remember(items) { items.count { it.stockPkts > 0 } }
+    val kgsItemsCount = remember(items) { items.count { it.stockKgs > 0.0 } }
+    val totalItems = items.size.coerceAtLeast(1)
+
+    val combinedUnitKgs = (totalCtnKgs + totalPktKgs + totalBdlKgs).coerceAtLeast(0.0)
+    val targetCtnShare = if (combinedUnitKgs > 0.0) (totalCtnKgs / combinedUnitKgs).toFloat().coerceIn(0f, 1f) else 0f
+    val targetPktShare = if (combinedUnitKgs > 0.0) (totalPktKgs / combinedUnitKgs).toFloat().coerceIn(0f, 1f) else 0f
+
+    val ctnWeightShare by animateFloatAsState(
+        targetValue = if (entered) targetCtnShare else 0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow),
+        label = "anim_ctn_share"
+    )
+    val pktWeightShare by animateFloatAsState(
+        targetValue = if (entered) targetPktShare else 0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow),
+        label = "anim_pkt_share"
+    )
+
+    val healthRatio = if (items.isEmpty()) 0f else (healthyCount.toFloat() / items.size.toFloat()).coerceIn(0f, 1f)
+    val criticalItems = remember(items) {
+        items.filter { it.stockCtns <= it.minStockAlert }
+            .sortedWith(compareBy<TeaItem> { it.stockCtns }.thenBy { it.stockKgs })
+            .take(4)
+    }
+
+    val liveAccent = when {
+        items.isEmpty() -> MaterialTheme.colorScheme.outline
+        outCount > 0 -> TeaRed
+        lowCount > 0 -> Color(0xFFD97706)
+        else -> Color(0xFF16A34A)
+    }
+    val liveStatusLabel = when {
+        items.isEmpty() -> "EMPTY"
+        outCount > 0 -> "$outCount OUT"
+        lowCount > 0 -> "$lowCount LOW"
+        else -> "LIVE"
+    }
+
+    // Continuous subtle pulse for the real-time live dot
+    val pulseTransition = rememberInfiniteTransition(label = "stock_live_pulse")
+    val liveDotScale by pulseTransition.animateFloat(
+        initialValue = 0.85f,
+        targetValue = 1.25f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "live_dot_scale"
+    )
+    val liveHaloAlpha by pulseTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 0.08f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "live_halo_alpha"
+    )
+
+    // Brief widget-level border glow whenever inventory totals change
+    val widgetFlash = remember { Animatable(0f) }
+    var mounted by remember { mutableStateOf(false) }
+    LaunchedEffect(totalCtns, totalPkts, totalKgs) {
+        if (mounted) {
+            widgetFlash.snapTo(1f)
+            widgetFlash.animateTo(0f, tween(durationMillis = 650, easing = FastOutSlowInEasing))
+        } else {
+            mounted = true
+        }
+    }
+
+    AnimatedVisibility(
+        visible = entered,
+        enter = fadeIn(animationSpec = tween(durationMillis = 320)) +
+            slideInVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                initialOffsetY = { it / 4 }
+            )
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            border = BorderStroke(
+                width = (1f + widgetFlash.value * 1.1f).dp,
+                color = if (widgetFlash.value > 0.05f) {
+                    liveAccent.copy(alpha = 0.25f + widgetFlash.value * 0.55f)
+                } else {
+                    TeaGreenPrimary.copy(alpha = 0.18f)
+                }
+            ),
+            shadowElevation = (2f + widgetFlash.value * 4f).dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+                .testTag("quick_stock_inventory_widget")
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Header Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(TeaGreenPrimary.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Inventory2,
+                                contentDescription = null,
+                                tint = TeaGreenPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "Quick Stock Monitor",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Real-time CTN, PKT & KGS levels",
+                                fontSize = 10.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Surface(
+                        color = liveAccent.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(0.75.dp, liveAccent.copy(alpha = 0.4f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.size(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .graphicsLayer {
+                                            scaleX = liveDotScale * 1.1f
+                                            scaleY = liveDotScale * 1.1f
+                                            alpha = liveHaloAlpha
+                                        }
+                                        .clip(CircleShape)
+                                        .background(liveAccent)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .graphicsLayer {
+                                            scaleX = 0.92f + (liveDotScale - 0.85f) * 0.35f
+                                            scaleY = 0.92f + (liveDotScale - 0.85f) * 0.35f
+                                        }
+                                        .clip(CircleShape)
+                                        .background(liveAccent)
+                                )
+                            }
+                            Text(
+                                text = liveStatusLabel,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = liveAccent
+                            )
+                        }
+                    }
+                }
+
+                // 3 Real-Time Unit Monitor Tiles with staggered entrance + pulse counters
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QuickStockLevelTile(
+                        unit = "CTN",
+                        value = "$animatedTotalCtns",
+                        pulseKey = totalCtns,
+                        detail = "${formatDecimal(totalCtnKgs, 1)} kg",
+                        progress = if (items.isEmpty() || !entered) 0f else (ctnItemsCount.toFloat() / totalItems).coerceIn(0f, 1f),
+                        progressLabel = "$ctnItemsCount/${items.size} items",
+                        accentColor = TeaGreenPrimary,
+                        isSelected = selectedFilter.equals("CTN", ignoreCase = true),
+                        entranceDelayMs = 40,
+                        testTag = "quick_stock_ctn_tile",
+                        onClick = { onFilterUnit("CTN") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    QuickStockLevelTile(
+                        unit = "PKT",
+                        value = "$animatedTotalPkts",
+                        pulseKey = totalPkts,
+                        detail = "${formatDecimal(totalPktKgs, 1)} kg",
+                        progress = if (items.isEmpty() || !entered) 0f else (pktItemsCount.toFloat() / totalItems).coerceIn(0f, 1f),
+                        progressLabel = "$pktItemsCount/${items.size} items",
+                        accentColor = Color(0xFFB45309),
+                        isSelected = selectedFilter.equals("PKT", ignoreCase = true),
+                        entranceDelayMs = 110,
+                        testTag = "quick_stock_pkt_tile",
+                        onClick = { onFilterUnit("PKT") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    QuickStockLevelTile(
+                        unit = "KGS",
+                        value = formatDecimal(animatedTotalKgs.toDouble(), 1),
+                        pulseKey = (totalKgs * 10.0).toInt(),
+                        detail = "${(healthRatio * 100).toInt()}% OK",
+                        progress = if (items.isEmpty() || !entered) 0f else (kgsItemsCount.toFloat() / totalItems).coerceIn(0f, 1f),
+                        progressLabel = "$kgsItemsCount/${items.size} items",
+                        accentColor = Color(0xFF0F766E),
+                        isSelected = selectedFilter.equals("KGS", ignoreCase = true),
+                        entranceDelayMs = 180,
+                        testTag = "quick_stock_kgs_tile",
+                        onClick = { onFilterUnit("KGS") },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Compact Weight Composition Bar (CTN vs PKT vs BDL)
+                if (combinedUnitKgs > 0.0) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                        ) {
+                            if (ctnWeightShare > 0.005f) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(ctnWeightShare)
+                                        .fillMaxHeight()
+                                        .background(TeaGreenPrimary)
+                                )
+                            }
+                            if (pktWeightShare > 0.005f) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(pktWeightShare)
+                                        .fillMaxHeight()
+                                        .background(Color(0xFFD97706))
+                                )
+                            }
+                            val bdlShare = (1f - ctnWeightShare - pktWeightShare).coerceAtLeast(0f)
+                            if (bdlShare > 0.005f) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(bdlShare)
+                                        .fillMaxHeight()
+                                        .background(IndigoBundle)
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "CTN ${(targetCtnShare * 100).toInt()}%",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TeaGreenPrimary
+                            )
+                            Text(
+                                text = "PKT ${(targetPktShare * 100).toInt()}%",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFB45309)
+                            )
+                            val bdlPct = (100 - (targetCtnShare * 100).toInt() - (targetPktShare * 100).toInt()).coerceAtLeast(0)
+                            Text(
+                                text = "BDL $bdlPct%",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = IndigoBundle
+                            )
+                            Text(
+                                text = "OK $healthyCount • Low $lowCount",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                // Quick Restock Strip for Critical / Low Items
+                if (criticalItems.isNotEmpty()) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(criticalItems, key = { "crit_${it.id.ifBlank { it.name }}" }) { item ->
+                            val isOut = item.stockCtns <= 0 && item.stockPkts <= 0 && item.stockKgs <= 0.0
+                            val chipColor = if (isOut) TeaRed else Color(0xFFB45309)
+                            Surface(
+                                onClick = { onQuickInward(item) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = chipColor.copy(alpha = 0.10f),
+                                border = BorderStroke(0.75.dp, chipColor.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("quick_stock_restock_${item.serialNo}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.AddCircleOutline,
+                                        contentDescription = "Restock ${item.name}",
+                                        tint = chipColor,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "#${item.serialNo} ${item.name}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 120.dp)
+                                        )
+                                        Text(
+                                            text = "${item.stockCtns}C • ${item.stockPkts}P • ${formatDecimal(item.stockKgs, 1)}kg",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = chipColor,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickStockLevelTile(
+    unit: String,
+    value: String,
+    pulseKey: Int,
+    detail: String,
+    progress: Float,
+    progressLabel: String,
+    accentColor: Color,
+    isSelected: Boolean,
+    entranceDelayMs: Int,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    // Staggered tile entrance animation
+    val tileAlpha = remember { Animatable(0f) }
+    val tileOffsetY = remember { Animatable(18f) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(entranceDelayMs.toLong())
+        tileAlpha.animateTo(1f, tween(durationMillis = 280, easing = FastOutSlowInEasing))
+    }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(entranceDelayMs.toLong())
+        tileOffsetY.animateTo(
+            0f,
+            spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+        )
+    }
+
+    // Real-time counter pulse effect whenever value changes
+    val counterScale = remember { Animatable(1f) }
+    val flashGlow = remember { Animatable(0f) }
+    var mounted by remember { mutableStateOf(false) }
+    LaunchedEffect(pulseKey) {
+        if (mounted) {
+            counterScale.snapTo(1f)
+            flashGlow.snapTo(1f)
+            counterScale.animateTo(
+                targetValue = 1.22f,
+                animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
+            )
+            counterScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium)
+            )
+        } else {
+            mounted = true
+        }
+    }
+    LaunchedEffect(pulseKey) {
+        if (mounted) {
+            flashGlow.animateTo(0f, tween(durationMillis = 520, easing = FastOutSlowInEasing))
+        }
+    }
+
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow),
+        label = "tile_progress_$unit"
+    )
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = when {
+            isSelected -> accentColor.copy(alpha = 0.16f)
+            flashGlow.value > 0.05f -> accentColor.copy(alpha = 0.08f + flashGlow.value * 0.16f)
+            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        },
+        border = BorderStroke(
+            width = if (isSelected || flashGlow.value > 0.15f) 1.5.dp else 0.75.dp,
+            color = if (isSelected) accentColor else accentColor.copy(alpha = 0.22f + flashGlow.value * 0.55f)
+        ),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .graphicsLayer {
+                alpha = tileAlpha.value
+                translationY = tileOffsetY.value
+            }
+            .testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = unit,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = accentColor
+                )
+                Text(
+                    text = detail,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = value,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Black,
+                color = if (flashGlow.value > 0.2f) accentColor else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.graphicsLayer {
+                    scaleX = counterScale.value
+                    scaleY = counterScale.value
+                }
+            )
+            LinearProgressIndicator(
+                progress = { animatedProgress },
+                color = accentColor,
+                trackColor = accentColor.copy(alpha = 0.15f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(3.dp))
+            )
+            Text(
+                text = progressLabel,
+                fontSize = 9.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 private fun HeroUnitMetricTile(
     label: String,
     qty: String,
@@ -823,6 +1576,7 @@ fun WarehouseItemCard(
     item: TeaItem,
     onInward: () -> Unit,
     onOutward: () -> Unit,
+    onTransfer: (() -> Unit)? = null,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -914,13 +1668,27 @@ fun WarehouseItemCard(
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(5.dp)
+                        ) {
+                            Text(
+                                text = item.warehouseName.ifBlank { DEFAULT_WAREHOUSE_NAME },
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                            )
+                        }
                         if (isLowStock) {
                             Surface(
                                 color = TeaRed.copy(alpha = 0.14f),
                                 shape = RoundedCornerShape(5.dp)
                             ) {
                                 Text(
-                                    text = "LOW STOCK",
+                                    text = "LOW",
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = TeaRed,
@@ -928,16 +1696,20 @@ fun WarehouseItemCard(
                                 )
                             }
                         }
-                        Text(
-                            text = "${item.pktsPerCtn} PKT/CTN",
-                            fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                            maxLines = 1
-                        )
                     }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onTransfer != null) {
+                        IconButton(onClick = onTransfer) {
+                            Icon(
+                                Icons.Default.SwapHoriz,
+                                contentDescription = "Transfer #${item.serialNo} ${item.name}",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                     IconButton(onClick = onEdit) {
                         Icon(
                             Icons.Default.Edit,

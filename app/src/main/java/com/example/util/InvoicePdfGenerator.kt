@@ -177,17 +177,6 @@ object InvoicePdfGenerator {
             else -> "INVOICE"
         }
         val billBalance = (tx.totalAmount - tx.paidAmount).coerceAtLeast(0.0)
-        val statusText = when {
-            tx.type == "SALE_RETURN" -> "RETURN"
-            billBalance <= 0.01 && tx.totalAmount > 0.0 -> "PAID"
-            tx.paidAmount > 0.0 && billBalance > 0.01 -> "PARTIAL"
-            else -> "UNPAID"
-        }
-        val statusColor = when (statusText) {
-            "PAID" -> STATUS_PAID
-            "PARTIAL" -> STATUS_PARTIAL
-            else -> STATUS_UNPAID
-        }
 
         // Subtle centered watermark behind invoice sheet
         runCatching {
@@ -263,7 +252,7 @@ object InvoicePdfGenerator {
         canvas.drawRect(tableLeft, y, tableRight, y + bannerH, emeraldFill)
         canvas.drawRect(tableLeft, y + bannerH, tableRight, y + bannerH + 3.5f, goldFill)
 
-        val customLogoBmp = DistributionProfileManager.loadLogoBitmap(profile.logoPath)
+        val customLogoBmp = DistributionProfileManager.loadLogoBitmapUncached(profile.logoPath)
             ?: runCatching { BitmapFactory.decodeResource(context.resources, R.drawable.bg_bill_logo) }.getOrNull()
         var textStartX = tableLeft + 14f
         if (customLogoBmp != null) {
@@ -304,18 +293,6 @@ object InvoicePdfGenerator {
         }
         canvas.drawText(docTitle, tableRight - 14f, y + 32f, invTitlePaint)
 
-        val badgeW = 74f
-        val badgeH = 18f
-        val badgeRect = RectF(tableRight - 14f - badgeW, y + 39f, tableRight - 14f, y + 39f + badgeH)
-        canvas.drawRoundRect(badgeRect, 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = statusColor })
-        val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 9f
-            typeface = Typeface.DEFAULT_BOLD
-            textAlign = Paint.Align.CENTER
-        }
-        canvas.drawText(statusText, badgeRect.centerX(), badgeRect.centerY() + 3f, badgeTextPaint)
-
         y += bannerH + 12f
 
         // 2. INVOICE TO | INVOICE DETAILS CARD
@@ -347,8 +324,8 @@ object InvoicePdfGenerator {
         drawRightText(canvas, tx.invoiceNo, mvx, y + 16f, boldPaint)
         canvas.drawText("Date:", mx, y + 31f, smallMuted)
         drawRightText(canvas, formatInvoiceDate(tx.date), mvx, y + 31f, boldPaint)
-        canvas.drawText("Items / Status:", mx, y + 46f, smallMuted)
-        drawRightText(canvas, "${tx.items.size} items  •  $statusText", mvx, y + 46f, TextPaint(boldPaint).apply { color = statusColor })
+        canvas.drawText("Total Items:", mx, y + 46f, smallMuted)
+        drawRightText(canvas, "${tx.items.size} items", mvx, y + 46f, boldPaint)
 
         y += metaH + 10f
 

@@ -3,6 +3,8 @@ package com.example.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -23,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.DEFAULT_WAREHOUSE_NAME
 import com.example.data.TeaItem
 import com.example.ui.theme.TeaGold
 import com.example.ui.theme.TeaGreen
@@ -230,6 +233,8 @@ fun QuickAdjustStockDialog(
 fun AddEditWarehouseItemDialog(
     item: TeaItem?,
     nextSerialNo: Int,
+    warehouses: List<String> = listOf(DEFAULT_WAREHOUSE_NAME),
+    defaultWarehouse: String = DEFAULT_WAREHOUSE_NAME,
     onDismiss: () -> Unit,
     onSave: (TeaItem) -> Unit
 ) {
@@ -243,6 +248,11 @@ fun AddEditWarehouseItemDialog(
     var category by remember {
         mutableStateOf(
             if (item?.category in WAREHOUSE_CATEGORIES) item!!.category else "CTN"
+        )
+    }
+    var warehouseName by remember {
+        mutableStateOf(
+            item?.warehouseName?.trim()?.ifBlank { defaultWarehouse } ?: defaultWarehouse
         )
     }
 
@@ -438,6 +448,38 @@ fun AddEditWarehouseItemDialog(
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("unit_chip_$cat")
+                                )
+                            }
+                        }
+                    }
+
+                    // Warehouse Location selector
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "Warehouse Location",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                        )
+                        val selectableWarehouses = remember(warehouses, warehouseName) {
+                            val list = warehouses.toMutableList()
+                            if (warehouseName.isNotBlank() && list.none { it.equals(warehouseName, ignoreCase = true) }) {
+                                list.add(warehouseName)
+                            }
+                            if (list.isEmpty()) list.add(DEFAULT_WAREHOUSE_NAME)
+                            list
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(selectableWarehouses) { wh ->
+                                FilterChip(
+                                    selected = warehouseName.equals(wh, ignoreCase = true),
+                                    onClick = { warehouseName = wh },
+                                    label = { Text(wh, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = TeaGreenPrimary,
+                                        selectedLabelColor = Color.White
+                                    ),
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 )
                             }
                         }
@@ -923,6 +965,7 @@ fun AddEditWarehouseItemDialog(
                                     serialNo = parsedSerial,
                                     name = name.trim(),
                                     category = category,
+                                    warehouseName = warehouseName.trim().ifBlank { DEFAULT_WAREHOUSE_NAME },
                                     ctnWeightKg = ctnWeightKg,
                                     pktWeightKg = pktWeightKg,
                                     bdlWeightKg = bdlWeightKg,

@@ -83,18 +83,6 @@ fun WholesaleInvoiceDialog(
         "PURCHASE" -> "PURCHASE BILL"
         else -> "INVOICE"
     }
-    val statusText = when {
-        tx.type == "SALE_RETURN" -> "RETURN"
-        billBalance <= 0.01 && tx.totalAmount > 0.0 -> "PAID"
-        tx.paidAmount > 0.0 && billBalance > 0.01 -> "PARTIAL"
-        else -> "UNPAID"
-    }
-    val statusColor = when (statusText) {
-        "PAID" -> TeaGreen
-        "PARTIAL" -> Color(0xFFD97706)
-        "RETURN" -> Color(0xFFB45309)
-        else -> TeaRed
-    }
 
     fun shareBillText() {
         val sb = StringBuilder()
@@ -104,7 +92,7 @@ fun WholesaleInvoiceDialog(
         val phLine = listOf(profile.mobile1, profile.mobile2).filter { it.isNotBlank() }.joinToString(" | ")
         if (phLine.isNotBlank()) sb.append("Ph: $phLine\n")
         sb.append("================================\n")
-        sb.append("*$docTitle #$statusText*\n")
+        sb.append("*$docTitle*\n")
         sb.append("Invoice #: ${tx.invoiceNo}\n")
         sb.append("Date: ${formatInvoiceDate(tx.date)}\n")
         sb.append("Invoice To: ${tx.partyName.ifBlank { "Walk-in Customer" }}\n")
@@ -237,6 +225,27 @@ fun WholesaleInvoiceDialog(
                             }
                             IconButton(
                                 onClick = {
+                                    val pdfFile = InvoicePdfGenerator.generateInvoicePdf(context, tx, profile, partyPhone, partyAddress)
+                                    val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", pdfFile)
+                                    val emailIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "application/pdf"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        putExtra(Intent.EXTRA_SUBJECT, "Invoice #${tx.invoiceNo} - ${profile.name}")
+                                        putExtra(Intent.EXTRA_TEXT, "Dear customer,\nPlease find attached invoice #${tx.invoiceNo} from ${profile.name}.\nTotal Amount: ${formatRs(tx.totalAmount)}")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    try {
+                                        context.startActivity(Intent.createChooser(emailIntent, "Send Invoice via Email"))
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "No email app available", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.testTag("email_invoice_button")
+                            ) {
+                                Icon(Icons.Default.Email, contentDescription = "Send Invoice via Email", tint = TeaGreenPrimary)
+                            }
+                            IconButton(
+                                onClick = {
                                     InvoicePdfGenerator.shareInvoicePdf(context, tx, profile, partyPhone, partyAddress)
                                 },
                                 modifier = Modifier.testTag("share_pdf_invoice_button")
@@ -351,20 +360,6 @@ fun WholesaleInvoiceDialog(
                                                     color = TeaGold,
                                                     letterSpacing = 1.sp
                                                 )
-                                                Spacer(modifier = Modifier.height(3.dp))
-                                                Surface(
-                                                    color = statusColor,
-                                                    shape = RoundedCornerShape(4.dp)
-                                                ) {
-                                                    Text(
-                                                        text = statusText,
-                                                        fontSize = 8.5.sp,
-                                                        fontWeight = FontWeight.ExtraBold,
-                                                        color = Color.White,
-                                                        letterSpacing = 0.6.sp,
-                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                                    )
-                                                }
                                             }
                                         }
                                     }
@@ -439,7 +434,6 @@ fun WholesaleInvoiceDialog(
                                                 InvoiceMetaRow("Invoice #:", tx.invoiceNo, inkDark, boldValue = true)
                                                 InvoiceMetaRow("Date:", formatInvoiceDate(tx.date), inkDark, boldValue = true)
                                                 InvoiceMetaRow("Items:", "${tx.items.size}", inkDark, boldValue = true)
-                                                InvoiceMetaRow("Status:", statusText, statusColor, boldValue = true)
                                             }
                                         }
 
